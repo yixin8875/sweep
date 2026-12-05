@@ -1,0 +1,32 @@
+{
+  "name": "mole-pc-clone",
+  "version": "0.1.0",
+  "description": "A UI replica of Mole for Windows and macOS, powered by the open-source Mole CLI",
+  "author": "local",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:renderer": "vite --config vite.config.ts",
+    "build": "tsc --noEmit -p tsconfig.web.json && vite build",
+    "build:renderer": "vite build",
+    "tauri": "tauri",
+    "dist": "tauri build",
+    "dist:win": "tauri build --bundles nsis",
+    "dist:mac": "tauri build --bundles dmg",
+    "dist:mac:universal": "tauri build --target universal-apple-darwin --bundles dmg"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.9.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11"
+  }
+}

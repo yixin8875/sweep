@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Frontend build output
+dist-renderer/
+
+# Tauri / Rust build output
+src-tauri/target/
+
+# Tauri generated schemas
+src-tauri/gen/schemas/
+
+# Logs and OS metadata
+*.log
+.DS_Store
+Thumbs.db
+
+# Local environment
+.env
+.env.*

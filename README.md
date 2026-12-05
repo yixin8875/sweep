@@ -1,0 +1,142 @@
+# Mole 桌面版（非官方 UI 复刻 · Tauri 2）
+
+一个跨平台桌面端 Mole 界面复刻项目：界面参考 [mole.fit/zh/windows](https://mole.fit/zh/windows)，所有扫描、清理、卸载、优化与磁盘分析操作都由开源的 [tw93/Mole](https://github.com/tw93/Mole) CLI 在本机执行。
+
+应用使用 **Tauri 2（Rust 后端）+ React 18（前端）**，Windows 使用系统 WebView2，macOS 使用系统 WKWebView，不再打包 Chromium。
+
+本仓库与 Mole 官方无关联，仅用于学习界面与桌面端实现，不包含官方付费版本的任何代码或资源。请支持官方版本。
+
+## 平台支持
+
+| 功能 | Windows 10/11 | macOS 12+ (Intel / Apple Silicon) |
+| --- | --- | --- |
+| 清理 / 软件 / 优化 / 分析 / 状态 | ✅ | ✅ |
+| 托盘状态面板 | ✅ | ✅ |
+| 全屏清洁屏幕 | ✅ | ✅ |
+| 打包格式 | NSIS 安装包 | `.app` / `.dmg` |
+
+macOS 安装包必须在 macOS 上构建（Apple SDK 与 `codesign` 无法在 Windows 交叉生成），仓库已提供 GitHub Actions 工作流自动产出 arm64 / x64 两种 DMG。
+
+## 界面
+
+- **清理** — `mo clean --dry-run` 实时扫描，地球主题，结果按分类列出，确认后执行 `mo clean`
+- **软件** — 已安装应用列表、应用大小排序、多选卸载、更新检查、启动项开关
+- **优化** — `mo optimize` 一键优化，实时输出日志
+- **分析** — 磁盘目录树图（treemap）、面包屑钻取、右键打开 / 定位 / 移到回收站
+- **状态** — 健康度、CPU / GPU / 内存 / 电池 / 磁盘 / 网络卡片与高占用进程
+- **托盘面板** — 从系统托盘打开的状态速览，含常亮与清洁屏幕
+- **全屏清洁屏幕** — 纯黑全屏遮罩，点击或按 Esc / 空格退出
+
+## 开发
+
+要求 Node.js 20+、Rust 1.77+：
+
+- **Windows**：Visual Studio Build Tools（MSVC）与 WebView2 Runtime（Windows 11 已内置）
+- **macOS**：Xcode Command Line Tools（`xcode-select --install`）
+
+```powershell
+npm install
+npm run dev
+```
+
+`npm run dev` 会启动 Vite 与 `tauri dev`。仅调试前端时可运行 `npm run dev:renderer`，然后在浏览器打开 `http://localhost:1420`（此时 `window.mole` 不存在，界面数据与操作不可用）。
+
+### 构建与打包
+
+```powershell
+npm run build          # 类型检查 + 构建前端到 dist-renderer/
+npm run dist           # 构建当前平台安装包
+npm run dist:win       # Windows NSIS
+npm run dist:mac       # 当前 Mac 架构的 DMG
+npm run dist:mac:universal  # Intel + Apple Silicon 通用 DMG
+```
+
+产物位于：
+
+```
+src-tauri/target/release/bundle/nsis/     # Windows 安装包
+src-tauri/target/release/bundle/dmg/      # macOS DMG（未指定 --target 时）
+src-tauri/target/<triple>/release/bundle/dmg/
+```
+
+### macOS 权限说明
+
+Mole 的清理与卸载需要读取用户目录、缓存和部分系统位置。首次运行后请在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中加入 `Mole.app` 并重新启动，否则部分扫描结果会缺失。软件页的“检查更新”依赖本机已安装的 Homebrew（`brew outdated --json=v2`）；未安装时该功能返回空列表。
+
+### macOS 打包与签名
+
+在 macOS 上直接执行 `npm run dist:mac` 可得到未签名 DMG，适合本机测试。应用首次运行时会自动为内置 CLI 补上可执行权限；如果要在签名前固定权限（避免运行时修改已签名 bundle），可先执行：
+
+```bash
+chmod +x resources/mole-cli-macos/*/mole resources/mole-cli-macos/*/mo
+find resources/mole-cli-macos -path '*/bin/*' -type f -exec chmod +x {} +
+```
+
+首次打开未签名应用需在“系统设置 → 隐私与安全性”中允许，或对已安装应用执行：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Mole.app
+```
+
+对外分发建议签名并公证。Tauri CLI 会读取以下环境变量；仓库的 CI 工作流会在提供证书 secret 时自动导入证书：
+
+| 变量 | 用途 |
+| --- | --- |
+| `APPLE_CERTIFICATE` | Developer ID Application 证书（base64 编码的 .p12） |
+| `APPLE_CERTIFICATE_PASSWORD` | .p12 密码 |
+| `APPLE_SIGNING_IDENTITY` | 如 `Developer ID Application: Name (TEAMID)` |
+| `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | 公证所需的 Apple ID、App 专用密码与团队 ID |
+
+CI 见 [`.github/workflows/build.yml`](.github/workflows/build.yml)：手动触发或推送 `v*` 标签时，会并行构建 Windows x64、macOS arm64 与 macOS x64 安装包并上传为 Actions artifacts。
+
+### Windows 打包提示
+
+NSIS 安装包默认使用 `downloadBootstrapper`：目标机器缺少 WebView2 时会在安装阶段联网下载。若要离线安装，可把 `src-tauri/tauri.conf.json` 中的 `bundle.windows.webviewInstallMode` 改为 `embedBootstrapper` 或 `offlineInstaller`，代价是安装包体积增加。
+
+## 目录结构
+
+```
+src-tauri/            Tauri 2 Rust 后端
+  src/cli.rs          Mole CLI 发现、调用、输出解析、应用列表与图标提取
+  src/commands.rs     全部 invoke 命令（清理 / 软件 / 优化 / 分析 / 状态 / 托盘）
+  src/tray.rs         系统托盘、托盘面板窗口、全屏清洁屏幕
+  src/state.rs        运行状态、取消令牌、统计持久化、常亮
+  capabilities/       Tauri 窗口权限（main / tray / cleanscreen）
+  tauri.conf.json     窗口、CSP、打包与资源映射
+src/renderer/         React 界面（五个标签页、托盘面板、清洁屏幕）
+  src/lib/moleApi.ts  用 Tauri invoke/listen 实现与原 Electron preload 相同的 window.mole API
+src/shared/           前后端共享的类型
+resources/            内置 Mole CLI（GPLv3）与托盘图标（行星贴图由前端 public/ 打包）
+  mole-cli/           Windows CLI（PowerShell 封装 + status.exe / analyze.exe）
+  mole-cli-macos/     macOS CLI，按 arm64 / x64 分目录，含 status-go / analyze-go
+```
+
+托盘面板与清洁屏幕复用同一份前端产物，通过 `index.html?route=tray` 与 `index.html?route=cleanscreen` 区分入口。
+
+## 数据与隐私
+
+应用不发送任何遥测数据。所有命令在本机通过子进程调用内置 CLI 执行：
+
+- Windows：`powershell.exe -NoProfile -ExecutionPolicy Bypass` 调用 `mole.ps1`
+- macOS：`/bin/bash` 调用 `mole`，首次运行时为脚本与 Go 二进制补上可执行权限
+
+累计统计保存在 Tauri 应用数据目录下的 `state.json`：
+
+- Windows：`%APPDATA%\local.mole.pc.clone\state.json`
+- macOS：`~/Library/Application Support/local.mole.pc.clone/state.json`
+
+```json
+{ "stats": { "cleanedBytes": 0, "uninstalled": 0, "optimized": 0 } }
+```
+
+分析页的“移到回收站”使用 `trash` crate，不会直接删除文件，并会拒绝系统盘根目录、用户主目录、`C:\Windows`、`/Applications`、`/System` 等受保护路径。
+
+## 第三方许可与署名
+
+- **Mole CLI** — [tw93/Mole](https://github.com/tw93/Mole)，GPLv3。内置版本：Windows `resources/mole-cli/VERSION`（1.47.0），macOS `resources/mole-cli-macos/*/VERSION`（1.76.0）；许可证见各目录下的 `LICENSE`。本项目通过独立进程调用 CLI，未修改其源码。
+- **行星贴图** — 太阳系行星表面贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/)，CC BY 4.0。贴图经脚本投影为球体 PNG，位于 `src/renderer/public/planets/`。
+- **应用图标** — 依据 Mole 品牌标识重绘的简化 SVG，仅用于本地演示。
+
+## 免责声明
+
+清理、卸载与进程结束等操作会修改系统状态。首次使用前请确认 CLI 的 dry-run 结果；因使用本软件造成的任何数据丢失或系统问题，作者不承担责任。

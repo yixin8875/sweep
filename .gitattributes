@@ -1,0 +1,12 @@
+* text=auto eol=lf
+
+# Keep bundled CLI scripts and binaries intact across platforms
+resources/mole-cli-macos/**/*.sh text eol=lf
+resources/mole-cli-macos/*/mole text eol=lf
+resources/mole-cli-macos/*/mo text eol=lf
+resources/mole-cli-macos/*/bin/status-go binary
+resources/mole-cli-macos/*/bin/analyze-go binary
+resources/mole-cli/bin/*.exe binary
+*.png binary
+*.ico binary
+*.icns binary
