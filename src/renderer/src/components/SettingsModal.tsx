@@ -276,6 +276,24 @@ export function SettingsModal({ open, initialTab = 'general', onClose }: Setting
                     />
                     <span>清理或优化结束时发送系统通知（仅窗口隐藏时）</span>
                   </label>
+                  {diagnostics?.platform === 'windows' ? (
+                    <label className="setting-check">
+                      <input
+                        type="checkbox"
+                        checked={settings.registryLeftovers}
+                        onChange={(event) =>
+                          patch({ registryLeftovers: event.target.checked })
+                        }
+                      />
+                      <span>
+                        卸载残留中同时扫描注册表（高级）
+                        <br />
+                        <span className="settings-inline-hint">
+                          仅匹配软件名相关的键，默认不勾选；删除前自动导出备份。
+                        </span>
+                      </span>
+                    </label>
+                  ) : null}
                 </section>
 
                 <section className="settings-section">

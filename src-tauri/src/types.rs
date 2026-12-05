@@ -209,6 +209,8 @@ pub struct Settings {
     pub sfc_policy: String,
     pub language: String,
     pub onboarded: bool,
+    /// Opt-in: scan and clean registry keys left by uninstalled apps.
+    pub registry_leftovers: bool,
 }
 
 impl Default for Settings {
@@ -221,6 +223,7 @@ impl Default for Settings {
             sfc_policy: "skip".to_string(),
             language: "zh".to_string(),
             onboarded: false,
+            registry_leftovers: false,
         }
     }
 }
@@ -302,7 +305,9 @@ pub struct UpgradePayload {
 pub struct LeftoverItem {
     pub path: String,
     pub size_bytes: u64,
-    /// cache | support | preferences | state | logs
+    /// file | registry
+    pub source: String,
+    /// cache | support | preferences | state | logs | registry
     pub kind: String,
     /// high | medium
     pub confidence: String,
@@ -315,6 +320,8 @@ pub struct LeftoverItem {
 pub struct LeftoverPayload {
     pub app: String,
     pub items: Vec<LeftoverItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -430,7 +430,7 @@ async fn run_upgrades(
 }
 
 #[tauri::command]
-pub fn software_leftovers(
+pub async fn software_leftovers(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<LeftoverPayload, String> {
@@ -440,16 +440,39 @@ pub fn software_leftovers(
         .ok()
         .and_then(|apps| apps.iter().find(|entry| entry.id == id).cloned())
         .ok_or_else(|| "软件列表已更新，请刷新后重试".to_string())?;
-    let items = leftovers::find_leftovers(&app);
+    let mut items = leftovers::find_leftovers(&app);
+    let mut registry_error = None;
+    if state.settings().registry_leftovers {
+        let is_admin = cli::is_admin().await;
+        match leftovers::registry_candidates(&app, is_admin).await {
+            Ok(extra) => items.extend(extra),
+            Err(error) => registry_error = Some(error),
+        }
+    }
     Ok(LeftoverPayload {
         app: app.name,
         items,
+        registry_error,
     })
 }
 
 #[tauri::command]
 pub async fn software_trash_leftovers(paths: Vec<String>) -> Vec<TrashResult> {
     cli::trash_paths(paths).await
+}
+
+#[tauri::command]
+pub async fn software_remove_registry(app: AppHandle, keys: Vec<String>) -> Vec<TrashResult> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    let backup_dir = app
+        .path()
+        .app_data_dir()
+        .map(|dir| dir.join("registry-backups").join(stamp.to_string()))
+        .unwrap_or_else(|_| std::env::temp_dir().join(format!("sweep-registry-backups-{stamp}")));
+    cli::remove_registry_keys(keys, &backup_dir).await
 }
 
 #[tauri::command]

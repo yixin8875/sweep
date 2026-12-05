@@ -116,6 +116,7 @@ const api: SweepApi = {
     onUpgrade: (cb) => listenEvent<UpgradeProgress>('software:upgrade', cb),
     leftovers: (id) => invoke<LeftoverPayload>('software_leftovers', { id }),
     trashLeftovers: (paths) => invoke('software_trash_leftovers', { paths }),
+    removeRegistry: (keys) => invoke('software_remove_registry', { keys }),
     startups: () => invoke('software_startups'),
     toggleStartup: (item, enabled) => invoke('software_toggle_startup', { item, enabled })
   },

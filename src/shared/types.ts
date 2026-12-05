@@ -148,6 +148,7 @@ export interface UpgradePayload {
 export interface LeftoverItem {
   path: string
   sizeBytes: number
+  source: 'file' | 'registry'
   kind: string
   confidence: 'high' | 'medium' | string
   needsAdmin: boolean
@@ -157,6 +158,7 @@ export interface LeftoverItem {
 export interface LeftoverPayload {
   app: string
   items: LeftoverItem[]
+  registryError?: string
 }
 
 export interface UninstallApp {
@@ -261,6 +263,7 @@ export interface Settings {
   sfcPolicy: string
   language: string
   onboarded: boolean
+  registryLeftovers: boolean
 }
 
 export interface WhitelistData {

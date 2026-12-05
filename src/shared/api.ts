@@ -100,6 +100,7 @@ export interface SweepApi {
     onUpgrade(cb: (progress: UpgradeProgress) => void): Unsubscribe
     leftovers(id: string): Promise<LeftoverPayload>
     trashLeftovers(paths: string[]): Promise<TrashResult[]>
+    removeRegistry(keys: string[]): Promise<TrashResult[]>
     startups(): Promise<Array<Record<string, unknown>>>
     toggleStartup(item: Record<string, unknown>, enabled: boolean): Promise<RunResult>
   }

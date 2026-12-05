@@ -239,11 +239,12 @@
   - 候选路径：`~/Library/Application Support/<id|name>`、`~/Library/Caches/<id>`、`~/Library/Preferences/<id>.plist`、`~/Library/Saved Application State/<id>.savedState`、`~/Library/Logs/<name>`、`~/Library/WebKit/<id>`；
   - 先预览、默认不勾选高风险项，用户确认后移入回收站。
 - Windows：
-  - 候选：`%LOCALAPPDATA%\<name|publisher>`、`%APPDATA%\<name|publisher>`、`%PROGRAMDATA%\<name|publisher>`；
-  - 只做高置信匹配，列出路径与大小；
-  - 不自动删注册表；注册表清理单独列为“高级”，默认关闭。
-- 所有残留删除必须过 H1 的 `is_trashable_path`。
-- 验收：卸载一个测试应用后能列出并清理其缓存；误匹配可取消；路径守卫生效。
+  - 文件候选：`%LOCALAPPDATA%\<name|compact|publisher>`、`%APPDATA%\...`、`%PROGRAMDATA%\...`；
+  - 注册表候选（高级、默认关闭）：仅 `HKCU|HKLM\Software\<name|publisher>\<name>`、`WOW6432Node` 对应位置，以及 `Uninstall` 下 `DisplayName` 完全匹配的子键；
+  - 拒绝 `Classes`、`Policies`、裸 `Microsoft`/`Windows`、非 `Software` 根与含 shell 元字符的键；
+  - 删除前必须 `reg export` 备份成功；HKLM 项在非管理员下不可选。
+- 所有文件残留删除必须过 H1 的 `is_trashable_path`；注册表项不走回收站，但走独立白名单校验与备份。
+- 验收：卸载一个测试应用后能列出并清理其缓存；误匹配可取消；路径守卫生效；备份文件可在应用数据目录的 `registry-backups/` 找到。
 
 ### Phase D — purge / installer（L，5–8 天，先做 2 天 R&D）
 
@@ -350,6 +351,7 @@
 | CLI 输出格式变化 | 预览/更新解析失效 | 固定版本 + fixture 测试 + 解析失败明确报错，不静默返回空 |
 | 进程树杀不干净 | 清理/优化残留进程 | Job Object / 进程组 + 超时后强杀 + 测试验证 |
 | 误删残留文件 | 用户数据损失 | 只回收站、先预览、高置信匹配、统一路径守卫 |
+| 误删注册表键 | 应用配置丢失 | 默认关闭、精确匹配、系统/共享根键黑名单、删除前 `.reg` 备份、HKLM 需管理员 |
 | 签名字节 | macOS 无法安装 | 提前 spike，嵌套二进制逐个签，真机冷启动 |
 | PowerShell 首次扫描慢 | 用户以为卡死 | 加载进度、超时、可取消、缓存 |
 | 安装包过大 | 下载转化低 | 按平台裁剪资源、压缩贴图 |
@@ -385,7 +387,7 @@
 - [ ] 0.1.1 内部构建 + 破坏性矩阵
 - [x] Phase A 分析页
 - [x] Phase B 设置/历史/权限
-- [x] Phase C 升级 + 残留
+- [x] Phase C 升级 + 残留（含注册表残留：高级、默认关闭、删除前备份）
 - [x] Phase E 状态/托盘
 - [ ] Phase D purge/installer R&D
 - [ ] Phase F 发布工程
@@ -397,6 +399,6 @@
 1. **发布渠道**：只手动分发，还是接 GitHub Releases + 自动更新？决定 Phase B/F 是否接 `tauri-plugin-updater`。
 2. **语言**：首发只做中文，还是中英双语？决定 Phase B 是否现在抽 i18n。
 3. **purge/installer**：接受“原生实现 + 预览勾选”，还是允许给 CLI 打非交互补丁？R&D 后定。
-4. **卸载残留**：只清缓存/配置目录，还是也做注册表清理（高级、默认关闭）？
+4. **卸载残留**：~~只清缓存/配置目录，还是也做注册表清理（高级、默认关闭）？~~ 已实现：注册表清理为高级选项、默认关闭，只匹配软件名相关键，删除前自动导出 `.reg` 备份。
 
 以上四项在进入对应 Phase 前拍板即可。

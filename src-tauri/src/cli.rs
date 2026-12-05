@@ -464,7 +464,7 @@ fn ensure_macos_exec(root: &Path) {
     }
 }
 
-fn ps_quote(value: &str) -> String {
+pub(crate) fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
@@ -606,7 +606,7 @@ async fn run_program(program: &str, args: &[&str], timeout_ms: u64) -> Result<St
     }
 }
 
-async fn run_powershell(script: &str, timeout_ms: u64) -> Result<String, String> {
+pub(crate) async fn run_powershell(script: &str, timeout_ms: u64) -> Result<String, String> {
     let encoded = encode_ps(script);
     run_program(
         "powershell.exe",
@@ -2401,6 +2401,88 @@ pub async fn trash_paths(targets: Vec<String>) -> Vec<TrashResult> {
         }
     }
     results
+}
+
+/// Delete registry keys after exporting each one to `backup_dir`.
+///
+/// Every key is validated again here, and a key is only deleted when its
+/// `.reg` backup was written successfully. Callers must pass a per-run
+/// backup directory; it is created when missing.
+pub async fn remove_registry_keys(keys: Vec<String>, backup_dir: &Path) -> Vec<TrashResult> {
+    let mut results = Vec::new();
+    if keys.is_empty() {
+        return results;
+    }
+    if let Err(error) = std::fs::create_dir_all(backup_dir) {
+        let message = format!("无法创建注册表备份目录：{error}");
+        return keys
+            .into_iter()
+            .map(|path| TrashResult {
+                path,
+                ok: false,
+                error: Some(message.clone()),
+            })
+            .collect();
+    }
+
+    for (index, key) in keys.into_iter().enumerate() {
+        if !crate::leftovers::is_safe_registry_key(&key) {
+            results.push(TrashResult {
+                path: key,
+                ok: false,
+                error: Some("注册表路径不受支持，已跳过".to_string()),
+            });
+            continue;
+        }
+        if let Some(error) = registry_delete_error(&key, backup_dir, index).await {
+            results.push(TrashResult {
+                path: key,
+                ok: false,
+                error: Some(error),
+            });
+        } else {
+            results.push(TrashResult {
+                path: key,
+                ok: true,
+                error: None,
+            });
+        }
+    }
+    results
+}
+
+#[cfg(windows)]
+async fn registry_delete_error(key: &str, backup_dir: &Path, index: usize) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+
+    let safe_name: String = key
+        .chars()
+        .take(80)
+        .map(|character| match character {
+            '\\' | '/' | ':' => '_',
+            other => other,
+        })
+        .collect();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let digest = hasher.finish();
+    let backup = backup_dir.join(format!("{index:02}-{safe_name}-{digest:016x}.reg"));
+    let backup_text = backup.to_string_lossy().into_owned();
+    if let Err(error) = run_program("reg.exe", &["export", key, &backup_text, "/y"], 20_000).await {
+        return Some(format!("无法备份注册表项，已跳过：{error}"));
+    }
+    if !backup.exists() {
+        return Some("注册表备份未生成，已跳过".to_string());
+    }
+    match run_program("reg.exe", &["delete", key, "/f"], 20_000).await {
+        Ok(_) => None,
+        Err(error) => Some(format!("删除注册表项失败：{error}")),
+    }
+}
+
+#[cfg(not(windows))]
+async fn registry_delete_error(_key: &str, _backup_dir: &Path, _index: usize) -> Option<String> {
+    Some("仅 Windows 支持注册表清理".to_string())
 }
 
 pub fn is_viewable_path(target: &str) -> bool {

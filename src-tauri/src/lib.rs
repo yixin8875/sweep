@@ -124,6 +124,7 @@ pub fn run() {
             commands::software_cancel_upgrade,
             commands::software_leftovers,
             commands::software_trash_leftovers,
+            commands::software_remove_registry,
             commands::software_startups,
             commands::software_toggle_startup,
             commands::optimize_run,

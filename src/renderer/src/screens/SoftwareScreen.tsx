@@ -50,6 +50,9 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const [leftovers, setLeftovers] = useState<LeftoverPayload | null>(null)
   const [leftoverSelected, setLeftoverSelected] = useState<Set<string>>(() => new Set())
   const [leftoverBusy, setLeftoverBusy] = useState(false)
+  const [registryEnabled, setRegistryEnabled] = useState(false)
+  const [registryBusy, setRegistryBusy] = useState(false)
+  const [isWindows, setIsWindows] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const upgradeLogRef = useRef<HTMLDivElement>(null)
 
@@ -57,6 +60,13 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     return window.sweep.software.onIcon((id, icon) => {
       setIcons((current) => (current[id] === icon ? current : { ...current, [id]: icon }))
     })
+  }, [])
+
+  useEffect(() => {
+    void window.sweep.app
+      .platform()
+      .then((platform) => setIsWindows(platform === 'windows'))
+      .catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -263,23 +273,54 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     toast('已请求停止升级')
   }
 
+  const selectDefaultLeftovers = (payload: LeftoverPayload): void => {
+    setLeftoverSelected(
+      new Set(
+        payload.items
+          .filter(
+            (item) => item.source === 'file' && item.trashable && item.confidence === 'high'
+          )
+          .map((item) => item.path)
+      )
+    )
+  }
+
   const openLeftovers = async (app: UninstallApp): Promise<void> => {
     setLeftoverApp(app)
     setLeftovers(null)
     setLeftoverSelected(new Set())
     try {
-      const payload = await window.sweep.software.leftovers(app.id)
+      const [payload, settings] = await Promise.all([
+        window.sweep.software.leftovers(app.id),
+        window.sweep.settings.get().catch(() => null)
+      ])
       setLeftovers(payload)
-      setLeftoverSelected(
-        new Set(
-          payload.items
-            .filter((item) => item.trashable && item.confidence === 'high')
-            .map((item) => item.path)
-        )
+      setRegistryEnabled(
+        settings?.registryLeftovers ??
+          payload.items.some((item) => item.source === 'registry')
       )
+      selectDefaultLeftovers(payload)
     } catch (error) {
       toast(String(error))
       setLeftoverApp(null)
+    }
+  }
+
+  const toggleRegistryScan = async (next: boolean): Promise<void> => {
+    if (!leftoverApp || registryBusy) return
+    setRegistryBusy(true)
+    setRegistryEnabled(next)
+    try {
+      const settings = await window.sweep.settings.get()
+      await window.sweep.settings.save({ ...settings, registryLeftovers: next })
+      const payload = await window.sweep.software.leftovers(leftoverApp.id)
+      setLeftovers(payload)
+      selectDefaultLeftovers(payload)
+    } catch (error) {
+      setRegistryEnabled(!next)
+      toast(String(error) || '无法更新注册表扫描设置')
+    } finally {
+      setRegistryBusy(false)
     }
   }
 
@@ -294,22 +335,39 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
 
   const trashLeftovers = async (): Promise<void> => {
     if (!leftoverApp) return
-    const paths = [...leftoverSelected]
-    if (paths.length === 0) return
+    const selectedItems = (leftovers?.items ?? []).filter((item) =>
+      leftoverSelected.has(item.path)
+    )
+    const files = selectedItems
+      .filter((item) => item.source === 'file')
+      .map((item) => item.path)
+    const keys = selectedItems
+      .filter((item) => item.source === 'registry')
+      .map((item) => item.path)
+    if (files.length === 0 && keys.length === 0) return
     setLeftoverBusy(true)
     try {
-      const results = await window.sweep.software.trashLeftovers(paths)
-      const ok = results.filter((result) => result.ok).length
+      const fileResults =
+        files.length > 0 ? await window.sweep.software.trashLeftovers(files) : []
+      const keyResults =
+        keys.length > 0 ? await window.sweep.software.removeRegistry(keys) : []
+      const results = [...fileResults, ...keyResults]
       const failed = results.filter((result) => !result.ok)
+      const parts: string[] = []
+      const recycled = fileResults.filter((result) => result.ok).length
+      const removed = keyResults.filter((result) => result.ok).length
+      if (recycled > 0) parts.push(`${recycled} 个文件移入回收站`)
+      if (removed > 0) parts.push(`${removed} 个注册表项已删除`)
+      const summary = parts.length > 0 ? parts.join('，') : '没有项目被清理'
       toast(
         failed.length === 0
-          ? `已将 ${ok} 项移入回收站`
-          : `${ok} 项已移入回收站，${failed.length} 项失败：${failed[0]?.error ?? '未知原因'}`
+          ? summary
+          : `${summary}，${failed.length} 项失败：${failed[0]?.error ?? '未知原因'}`
       )
       const payload = await window.sweep.software.leftovers(leftoverApp.id).catch(() => null)
       if (payload) {
         setLeftovers(payload)
-        setLeftoverSelected(new Set())
+        selectDefaultLeftovers(payload)
         if (payload.items.length === 0) setLeftoverApp(null)
       }
     } catch (error) {
@@ -347,6 +405,20 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
       toast('无法修改启动项')
     }
   }
+
+  const selectedLeftoverItems = (leftovers?.items ?? []).filter((item) =>
+    leftoverSelected.has(item.path)
+  )
+  const selectedFileCount = selectedLeftoverItems.filter(
+    (item) => item.source === 'file'
+  ).length
+  const selectedRegistryCount = selectedLeftoverItems.length - selectedFileCount
+  const leftoverActionLabel =
+    selectedRegistryCount > 0 && selectedFileCount > 0
+      ? '清理所选项目'
+      : selectedRegistryCount > 0
+        ? '删除注册表项'
+        : '移入回收站'
 
   return (
     <div className="software-screen">
@@ -765,7 +837,11 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
       {leftoverApp ? (
         <Modal
           title={`${leftoverApp.name} · 卸载残留`}
-          desc="只列出与软件名或 Bundle ID 完全匹配的缓存目录；默认勾选高置信度项目。"
+          desc={
+            registryEnabled
+              ? '只列出与软件名完全匹配的缓存目录和注册表键；注册表项默认不勾选，删除前会自动导出备份。'
+              : '只列出与软件名或 Bundle ID 完全匹配的缓存目录；默认勾选高置信度项目。'
+          }
           onClose={() => {
             if (!leftoverBusy) setLeftoverApp(null)
           }}
@@ -774,10 +850,10 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
               <span className="sheet-note">
                 {leftovers === null
                   ? '正在扫描残留…'
-                  : `已选择 ${leftoverSelected.size} 项 · ${formatBytes(
-                      leftovers.items
-                        .filter((item) => leftoverSelected.has(item.path))
-                        .reduce((sum, item) => sum + item.sizeBytes, 0)
+                  : `已选择 ${selectedFileCount} 个文件${
+                      selectedRegistryCount > 0 ? ` · ${selectedRegistryCount} 个注册表项` : ''
+                    } · ${formatBytes(
+                      selectedLeftoverItems.reduce((sum, item) => sum + item.sizeBytes, 0)
                     )}`}
               </span>
               <div className="sheet-actions">
@@ -793,19 +869,40 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                   disabled={leftoverBusy || leftoverSelected.size === 0}
                   onClick={() => void trashLeftovers()}
                 >
-                  {leftoverBusy ? '正在移入回收站…' : '移入回收站'}
+                  {leftoverBusy ? '正在清理…' : leftoverActionLabel}
                 </button>
               </div>
             </>
           }
         >
+          {isWindows ? (
+            <label className="leftover-toggle">
+              <input
+                type="checkbox"
+                checked={registryEnabled}
+                disabled={registryBusy || leftoverBusy || leftovers === null}
+                onChange={(event) => void toggleRegistryScan(event.target.checked)}
+              />
+              <span>
+                <strong>同时扫描注册表残留</strong>
+                <em>仅匹配软件名相关的键；删除前自动导出 .reg 备份</em>
+              </span>
+            </label>
+          ) : null}
+          {leftovers?.registryError ? (
+            <div className="sheet-desc">注册表扫描未完成：{leftovers.registryError}</div>
+          ) : null}
           {leftovers === null ? (
             <div className="empty-state">
               <span className="spinner" />
-              正在扫描缓存与配置目录…
+              {registryEnabled
+                ? '正在扫描缓存、配置目录与注册表…'
+                : '正在扫描缓存与配置目录…'}
             </div>
           ) : leftovers.items.length === 0 ? (
-            <div className="sheet-desc">没有找到可清理的残留目录。</div>
+            <div className="sheet-desc">
+              没有找到可清理的残留目录{registryEnabled ? '或注册表项' : ''}。
+            </div>
           ) : (
             <div className="leftover-list">
               {leftovers.items.map((item) => (
@@ -824,15 +921,23 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                       {item.path}
                     </div>
                     <div className="leftover-sub">
-                      <span className="scope-chip">{item.kind}</span>
+                      <span className="scope-chip">
+                        {item.source === 'registry' ? '注册表' : item.kind}
+                      </span>
                       {item.confidence === 'medium' ? (
                         <span className="scope-chip">匹配度中</span>
                       ) : null}
                       {item.needsAdmin ? <span className="scope-chip">需管理员</span> : null}
-                      {!item.trashable ? <span className="scope-chip">受保护</span> : null}
+                      {!item.trashable ? (
+                        <span className="scope-chip">
+                          {item.source === 'registry' ? '需以管理员运行' : '受保护'}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
-                  <span className="leftover-size">{formatBytes(item.sizeBytes)}</span>
+                  <span className="leftover-size">
+                    {item.source === 'registry' ? '注册表项' : formatBytes(item.sizeBytes)}
+                  </span>
                 </label>
               ))}
             </div>
