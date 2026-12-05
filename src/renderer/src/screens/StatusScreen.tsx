@@ -306,7 +306,7 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
               {snapshot.uptime_seconds ? ` · ${bootDate(snapshot.uptime_seconds)}` : ''}
             </div>
           ) : null}
-          <img className="sun" src="planets/sun.png" alt="" draggable={false} />
+          <img className="sun" src="planets/sun.webp" alt="" draggable={false} />
         </div>
 
         <div className="card">

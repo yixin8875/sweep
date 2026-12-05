@@ -134,7 +134,7 @@ export function TrayPanel(): JSX.Element {
     <div className="tray-shell">
       <div className="tray-panel">
         <div className="tray-health" onClick={() => void window.sweep.tray.openMain()}>
-          <img className="tray-sun" src="planets/sun.png" alt="" draggable={false} />
+          <img className="tray-sun" src="planets/sun.webp" alt="" draggable={false} />
           <div style={{ minWidth: 0 }}>
             <div className="tray-score">
               {snapshot ? Math.round(snapshot.health_score) : '—'}

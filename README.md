@@ -139,7 +139,7 @@ brand/                Sweep 品牌资料：设计说明、图标概念与 1024 �
 ## 第三方许可与署名
 
 - **Mole CLI** — [tw93/Mole](https://github.com/tw93/Mole)，GPLv3。内置版本：Windows `resources/mole-cli/VERSION`（1.47.0），macOS `resources/mole-cli-macos/*/VERSION`（1.76.0）；许可证见各目录下的 `LICENSE`。本项目通过独立进程调用 CLI，未修改其源码。
-- **行星贴图** — 太阳系行星表面贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/)，CC BY 4.0。贴图经脚本投影为球体 PNG，位于 `src/renderer/public/planets/`。
+- **行星贴图** — 太阳系行星表面贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/)，CC BY 4.0。贴图经脚本投影为 640×640 球体 WebP，位于 `src/renderer/public/planets/`。
 - **应用图标** — Sweep 原创标识，母版见 `brand/sweep-app-icon.svg`，依据 `npx tauri icon` 生成各平台图标。
 
 ## 免责声明

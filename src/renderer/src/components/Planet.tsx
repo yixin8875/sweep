@@ -13,7 +13,7 @@ export function Planet({ name, size, className }: PlanetProps): JSX.Element {
       style={{ width: size, height: size }}
     >
       <div className="planet-glow" />
-      <img className="planet-img" src={`planets/${name}.png?v=6`} alt="" draggable={false} />
+      <img className="planet-img" src={`planets/${name}.webp?v=7`} alt="" draggable={false} />
     </div>
   )
 }
