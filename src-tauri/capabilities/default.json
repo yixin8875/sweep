@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Mole main, tray and clean-screen windows",
+  "description": "Sweep main, tray and clean-screen windows",
   "windows": ["main", "tray", "cleanscreen"],
   "permissions": ["core:default"]
 }

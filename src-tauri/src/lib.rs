@@ -26,7 +26,7 @@ pub fn run() {
                 let _ = main.set_focus();
             }
 
-            if std::env::var("MOLE_SHOW_TRAY").ok().as_deref() == Some("1") {
+            if std::env::var("SWEEP_SHOW_TRAY").ok().as_deref() == Some("1") {
                 tray::toggle_tray(&handle);
             }
             Ok(())
@@ -91,7 +91,7 @@ pub fn run() {
             commands::tray_open_main,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Mole");
+        .expect("error while building Sweep");
 
     app.run(|_app, _event| {
         #[cfg(target_os = "macos")]

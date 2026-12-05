@@ -31,7 +31,7 @@ export interface GpuSample {
   memoryTotalMB?: number | null
 }
 
-export interface MoleApi {
+export interface SweepApi {
   window: {
     minimize(): void
     toggleMaximize(): void

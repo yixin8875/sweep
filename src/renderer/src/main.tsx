@@ -3,10 +3,10 @@ import ReactDOM from 'react-dom/client'
 import App from './App'
 import { TrayPanel } from './components/TrayPanel'
 import { CleanScreenOverlay } from './components/CleanScreenOverlay'
-import { installMoleApi } from './lib/moleApi'
+import { installSweepApi } from './lib/sweepApi'
 import './styles.css'
 
-installMoleApi()
+installSweepApi()
 
 const params = new URLSearchParams(window.location.search)
 const route = params.get('route') || window.location.hash.replace(/^#\/?/, '') || 'main'

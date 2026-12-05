@@ -267,12 +267,12 @@ input {
   transform: scale(1.04);
 }
 
-.brand .mole-mark {
+.brand .sweep-mark {
   width: 29px;
   height: 29px;
 }
 
-.mole-mark {
+.sweep-mark {
   display: block;
   user-select: none;
 }

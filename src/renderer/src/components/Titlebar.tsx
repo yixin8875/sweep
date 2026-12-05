@@ -7,8 +7,8 @@ export function Titlebar(): JSX.Element {
   const [maximized, setMaximized] = useState(false)
 
   useEffect(() => {
-    void window.mole.window.isMaximized().then(setMaximized)
-    return window.mole.window.onMaximized(setMaximized)
+    void window.sweep.window.isMaximized().then(setMaximized)
+    return window.sweep.window.onMaximized(setMaximized)
   }, [])
 
   return (
@@ -18,22 +18,22 @@ export function Titlebar(): JSX.Element {
     >
       {isMac && (
         <div className="mac-controls">
-          <button className="mac-btn close" title="关闭" onClick={() => window.mole.window.close()} />
+          <button className="mac-btn close" title="关闭" onClick={() => window.sweep.window.close()} />
           <button
             className="mac-btn minimize"
             title="最小化"
-            onClick={() => window.mole.window.minimize()}
+            onClick={() => window.sweep.window.minimize()}
           />
           <button
             className="mac-btn zoom"
             title={maximized ? '还原' : '缩放'}
-            onClick={() => window.mole.window.toggleMaximize()}
+            onClick={() => window.sweep.window.toggleMaximize()}
           />
         </div>
       )}
       {!isMac && (
         <div className="win-controls">
-          <button className="win-btn" title="最小化" onClick={() => window.mole.window.minimize()}>
+          <button className="win-btn" title="最小化" onClick={() => window.sweep.window.minimize()}>
             <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
               <path d="M1 5h8" />
             </svg>
@@ -41,7 +41,7 @@ export function Titlebar(): JSX.Element {
           <button
             className="win-btn"
             title={maximized ? '还原' : '最大化'}
-            onClick={() => window.mole.window.toggleMaximize()}
+            onClick={() => window.sweep.window.toggleMaximize()}
           >
             {maximized ? (
               <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
@@ -54,7 +54,7 @@ export function Titlebar(): JSX.Element {
               </svg>
             )}
           </button>
-          <button className="win-btn close" title="关闭" onClick={() => window.mole.window.close()}>
+          <button className="win-btn close" title="关闭" onClick={() => window.sweep.window.close()}>
             <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
               <path d="M1 1l8 8M9 1L1 9" />
             </svg>

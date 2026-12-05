@@ -1,6 +1,6 @@
 # Brand Direction — Working Notes
 
-Status: exploration only. No rename has been applied to the app yet.
+Status: **Sweep selected.** The app, bundle identifier, icons and docs now use this name. The shortlist below is kept as the record of the exploration.
 
 ## Constraints
 
@@ -19,11 +19,11 @@ Status: exploration only. No rename has been applied to the app yet.
 
 Also considered: **Lyra** (constellation, short), **Vesper** (evening star), **Kepler** (orbits, precision) — readable, but more crowded in software naming.
 
-## Recommendation
+## Selected: Sweep
 
-**Aster** — tagline: *A cleaner orbit.*
+**Sweep** — *One sweep. Zero clutter.*
 
-Why: it connects to the existing planet visual language without imitating Mole, reads well at small sizes, and the mark (a star with a broken orbit) can double as the scanning / cleaning state. If a calmer, less cosmic identity is preferred, **Tideline** with *Nothing left behind.* is the alternative.
+The comet mark keeps the motion of cleaning in the logo itself: a bright head with a tail that fades into dust, so scanning and finished states can animate the same shape. Amber on near-black ties it to the app's dark shell, and the design stays legible at tray size.
 
 ## Palette
 
@@ -47,16 +47,17 @@ Why: it connects to the existing planet visual language without imitating Mole, 
 
 ## Files
 
+- `brand/sweep-app-icon.svg` — production master (824 px tile on a 1024 canvas)
 - `brand/concepts/aster.svg`
 - `brand/concepts/tideline.svg`
 - `brand/concepts/sweep.svg`
 
-## If Aster is chosen — implementation checklist
+## Implementation (done)
 
-1. `src-tauri/tauri.conf.json`: `productName` → `Aster`, `identifier` → `com.<you>.aster`, window titles, bundle icon list.
-2. `package.json`: `name` → `aster-desktop`; README title and tagline.
-3. Tray tooltip and menu labels; main window `<title>`.
-4. `npx tauri icon brand/concepts/aster.svg` to regenerate `src-tauri/icons/*`.
-5. Note the app-data path changes with the identifier (`state.json` migration).
-6. Rename CI artifact names and installer/DMG filenames.
-7. Check trademark, domain, and GitHub handle availability before locking the name.
+1. `src-tauri/tauri.conf.json`: `productName` → `Sweep`, `identifier` → `com.sweep.desktop`, window titles, tray icon resource.
+2. `package.json` / `Cargo.toml`: `sweep-desktop` / `sweep`; README title and tagline.
+3. Tray tooltip, menu labels and window `<title>`; renderer brand mark.
+4. `npx tauri icon brand/sweep-app-icon.svg` regenerated `src-tauri/icons/*`.
+5. App data moved to `com.sweep.desktop` with a one-time fallback to the old `local.mole.pc.clone/state.json`.
+6. CI artifacts renamed to `sweep-*`; installer/DMG names follow `productName`.
+7. Still worth checking before publishing: trademark, domain and GitHub handle availability.

@@ -24,15 +24,15 @@ jobs:
           - name: Windows x64 (NSIS)
             os: windows-latest
             args: --bundles nsis
-            artifact: mole-windows-x64
+            artifact: sweep-windows-x64
           - name: macOS arm64 (DMG)
             os: macos-15
             args: --bundles dmg --target aarch64-apple-darwin
-            artifact: mole-macos-arm64
+            artifact: sweep-macos-arm64
           - name: macOS x64 (DMG)
             os: macos-15-intel
             args: --bundles dmg --target x86_64-apple-darwin
-            artifact: mole-macos-x64
+            artifact: sweep-macos-x64
 
     steps:
       - uses: actions/checkout@v4

@@ -17,7 +17,7 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
   activeRef.current = active
 
   useEffect(() => {
-    return window.mole.optimize.onOutput((event) => {
+    return window.sweep.optimize.onOutput((event) => {
       setLines((current) => [...current.slice(-240), event.line])
     })
   }, [])
@@ -33,7 +33,7 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
     setRunning(true)
     setShowLog(true)
     try {
-      const result = await window.mole.optimize.run()
+      const result = await window.sweep.optimize.run()
       if (result.ok) {
         setDone(true)
         toast('优化完成')
@@ -49,7 +49,7 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
   }
 
   const cancel = async (): Promise<void> => {
-    await window.mole.optimize.cancel()
+    await window.sweep.optimize.cancel()
     toast('已请求停止优化')
   }
 

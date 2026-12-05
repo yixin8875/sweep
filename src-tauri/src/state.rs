@@ -194,9 +194,18 @@ fn stats_path(app: &AppHandle) -> PathBuf {
         .join("state.json")
 }
 
+/// Stats used to live under the old "Mole" identifier. Read them once so the
+/// rename does not reset the user's totals; the next save writes the new path.
+fn legacy_stats_path(app: &AppHandle) -> Option<PathBuf> {
+    let current = app.path().app_data_dir().ok()?;
+    Some(current.parent()?.join("local.mole.pc.clone").join("state.json"))
+}
+
 fn load_stats(app: &AppHandle) -> AppStats {
-    let path = stats_path(app);
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let text = std::fs::read_to_string(stats_path(app))
+        .ok()
+        .or_else(|| legacy_stats_path(app).and_then(|path| std::fs::read_to_string(path).ok()));
+    let Some(text) = text else {
         return AppStats::default();
     };
     serde_json::from_str::<StateFile>(&text)

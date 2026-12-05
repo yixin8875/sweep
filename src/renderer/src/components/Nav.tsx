@@ -1,5 +1,5 @@
 import type { TabKey } from '@shared/types'
-import { MoleMark } from './MoleMark'
+import { SweepMark } from './SweepMark'
 
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'clean', label: '清理' },
@@ -19,11 +19,11 @@ export function Nav({ active, onChange }: NavProps): JSX.Element {
     <nav className="nav">
       <button
         className="brand"
-        title="Mole"
+        title="Sweep"
         onClick={() => onChange('clean')}
-        aria-label="Mole"
+        aria-label="Sweep"
       >
-        <MoleMark />
+        <SweepMark />
       </button>
       {TABS.map((tab, index) => {
         const isActive = tab.key === active

@@ -128,7 +128,7 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   const requested = useRef<Set<number>>(new Set())
 
   useEffect(() => {
-    const offSnapshot = window.mole.status.onSnapshot((next) => {
+    const offSnapshot = window.sweep.status.onSnapshot((next) => {
       setSnapshot(next)
       setError(null)
       setDiskHistory((history) => [
@@ -136,12 +136,12 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
         (next.disk_io?.read_rate ?? 0) + (next.disk_io?.write_rate ?? 0)
       ])
     })
-    const offGpu = window.mole.status.onGpu((sample) => {
+    const offGpu = window.sweep.status.onGpu((sample) => {
       if (sample.usage == null) return
       setGpuUsage(sample.usage)
       setGpuHistory((history) => [...history.slice(-59), sample.usage ?? 0])
     })
-    const offError = window.mole.status.onError((message) => setError(message))
+    const offError = window.sweep.status.onError((message) => setError(message))
     return () => {
       offSnapshot()
       offGpu()
@@ -152,8 +152,8 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   useEffect(() => {
     if (!active || started.current) return
     started.current = true
-    void window.mole.status.start()
-    void window.mole.status.hardware().then(setHardware).catch(() => undefined)
+    void window.sweep.status.start()
+    void window.sweep.status.hardware().then(setHardware).catch(() => undefined)
   }, [active])
 
   useEffect(() => {
@@ -162,7 +162,7 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
     if (missing.length === 0) return
     missing.forEach((proc) => requested.current.add(proc.pid))
     let cancelled = false
-    void window.mole.status
+    void window.sweep.status
       .processIcons(missing.map((proc) => ({ pid: proc.pid, name: proc.name })))
       .then((result) => {
         if (cancelled) return
@@ -237,7 +237,7 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
     if (!killTarget) return
     setKilling(true)
     try {
-      const result = await window.mole.status.kill(killTarget.pid)
+      const result = await window.sweep.status.kill(killTarget.pid)
       toast(result.ok ? `已结束 ${killTarget.name}` : result.message ?? '无法结束进程')
     } catch {
       toast('无法结束进程')

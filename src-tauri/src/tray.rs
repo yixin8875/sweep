@@ -12,19 +12,24 @@ const TRAY_WIDTH: f64 = 330.0;
 const TRAY_MAX_HEIGHT: f64 = 812.0;
 
 pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
-    let icon_path = cli::resources_dir(app).join("tray.png");
+    let icon_name = if cfg!(target_os = "macos") {
+        "trayTemplate.png"
+    } else {
+        "tray.png"
+    };
+    let icon_path = cli::resources_dir(app).join(icon_name);
     let icon = Image::from_path(&icon_path)
         .ok()
         .or_else(|| app.default_window_icon().cloned())
         .ok_or_else(|| tauri::Error::AssetNotFound("tray icon".into()))?;
 
-    let open = MenuItem::with_id(app, "open", "打开 Mole", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "打开 Sweep", true, None::<&str>)?;
     let panel = MenuItem::with_id(app, "panel", "状态面板", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &panel, &quit])?;
 
-    TrayIconBuilder::with_id("main-tray")
-        .tooltip("Mole")
+    let tray = TrayIconBuilder::with_id("main-tray")
+        .tooltip("Sweep")
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -48,8 +53,10 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
             {
                 toggle_tray(tray.app_handle());
             }
-        })
-        .build(app)?;
+        });
+    #[cfg(target_os = "macos")]
+    let tray = tray.icon_as_template(true);
+    tray.build(app)?;
     Ok(())
 }
 
@@ -62,7 +69,7 @@ pub fn create_tray_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow
         "tray",
         WebviewUrl::App("index.html?route=tray".into()),
     )
-    .title("Mole")
+    .title("Sweep")
     .inner_size(TRAY_WIDTH, TRAY_MAX_HEIGHT)
     .min_inner_size(TRAY_WIDTH, 420.0)
     .resizable(false)
@@ -151,7 +158,7 @@ pub fn show_clean_screen(app: &AppHandle) -> Result<(), String> {
         "cleanscreen",
         WebviewUrl::App("index.html?route=cleanscreen".into()),
     )
-    .title("Mole Clean")
+    .title("Sweep Clean")
     .fullscreen(true)
     .decorations(false)
     .always_on_top(true)

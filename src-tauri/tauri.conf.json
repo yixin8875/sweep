@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mole",
+  "productName": "Sweep",
   "version": "0.1.0",
-  "identifier": "local.mole.pc.clone",
+  "identifier": "com.sweep.desktop",
   "build": {
     "beforeDevCommand": "npm run dev:renderer",
     "devUrl": "http://localhost:1420",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Mole",
+        "title": "Sweep",
         "width": 1440,
         "height": 940,
         "minWidth": 1120,
@@ -48,7 +48,7 @@
       "../resources/mole-cli/": "mole-cli/",
       "../resources/mole-cli-macos/": "mole-cli-macos/",
       "../resources/tray.png": "tray.png",
-      "../resources/icon.png": "icon.png"
+      "../resources/trayTemplate.png": "trayTemplate.png"
     },
     "windows": {
       "webviewInstallMode": {

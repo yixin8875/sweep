@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { MoleApi } from '@shared/api'
+import type { SweepApi } from '@shared/api'
 import type { CleanPreview, OutputEvent, StatusSnapshot } from '@shared/types'
 
 type Unlisten = () => void
@@ -18,7 +18,7 @@ function listenEvent<T>(event: string, cb: (payload: T) => void): Unlisten {
   }
 }
 
-const api: MoleApi = {
+const api: SweepApi = {
   window: {
     minimize: () => {
       void invoke('window_minimize')
@@ -125,10 +125,10 @@ const api: MoleApi = {
 
 declare global {
   interface Window {
-    mole: MoleApi
+    sweep: SweepApi
   }
 }
 
-export function installMoleApi(): void {
-  if (!window.mole) window.mole = api
+export function installSweepApi(): void {
+  if (!window.sweep) window.sweep = api
 }

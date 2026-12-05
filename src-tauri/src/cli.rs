@@ -1301,7 +1301,7 @@ pub async fn set_startup_enabled(item: &Value, enabled: bool) -> RunResult {
             format!(
                 r#"$ErrorActionPreference='Stop';
 $path = {};
-$backup = Join-Path (Join-Path $env:APPDATA 'mole-pc-clone') 'startup-{}.json';
+$backup = Join-Path (Join-Path $env:APPDATA 'sweep-desktop') 'startup-{}.json';
 if (Test-Path $backup) {{
   $value = (Get-Content $backup -Raw | ConvertFrom-Json).value;
   Set-ItemProperty -Path $path -Name {} -Value $value
@@ -1319,7 +1319,7 @@ if (Test-Path $backup) {{
 $path = {};
 $key = Get-Item $path;
 $value = [string]$key.GetValue({});
-$dir = Join-Path $env:APPDATA 'mole-pc-clone';
+$dir = Join-Path $env:APPDATA 'sweep-desktop';
 if (-not (Test-Path $dir)) {{ New-Item -ItemType Directory -Path $dir | Out-Null }}
 [pscustomobject]@{{ value=$value; hive={}; name={} }} | ConvertTo-Json -Compress | Set-Content -Path (Join-Path $dir 'startup-{}.json') -Encoding UTF8;
 Remove-ItemProperty -Path $path -Name {} -ErrorAction Stop"#,

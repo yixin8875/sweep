@@ -40,7 +40,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
     setSelectedPath(null)
     setMenu(null)
     try {
-      const next = await window.mole.analyze.scan(path || undefined)
+      const next = await window.sweep.analyze.scan(path || undefined)
       setResult(next)
     } catch {
       toast('分析失败，请检查 Mole CLI 与目录权限')
@@ -60,7 +60,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
     if (!active) return
     const drive = /^[A-Za-z]:/.test(current) ? `${current.slice(0, 2)}\\` : 'C:\\'
     let cancelled = false
-    void window.mole.analyze
+    void window.sweep.analyze
       .disk(drive)
       .then((next) => {
         if (!cancelled) setDiskInfo(next)
@@ -119,7 +119,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
 
   const enter = (entry: AnalyzeEntry): void => {
     if (!entry.is_dir) {
-      void window.mole.analyze.open(entry.path)
+      void window.sweep.analyze.open(entry.path)
       return
     }
     setStack((previous) => [...previous, entry.path])
@@ -137,7 +137,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
     if (!confirmEntry) return
     setTrashing(true)
     try {
-      const results = await window.mole.analyze.trash([confirmEntry.path])
+      const results = await window.sweep.analyze.trash([confirmEntry.path])
       const failed = results.find((item) => !item.ok)
       if (failed) toast(failed.error ?? '无法移到回收站')
       else toast(`已移到回收站：${confirmEntry.name}`)
@@ -277,7 +277,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
           </button>
           <button
             onClick={() => {
-              void window.mole.analyze.reveal(menu.entry.path)
+              void window.sweep.analyze.reveal(menu.entry.path)
               setMenu(null)
             }}
           >

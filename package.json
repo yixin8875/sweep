@@ -1,7 +1,7 @@
 {
-  "name": "mole-pc-clone",
+  "name": "sweep-desktop",
   "version": "0.1.0",
-  "description": "A UI replica of Mole for Windows and macOS, powered by the open-source Mole CLI",
+  "description": "Sweep — a desktop cleaner for Windows and macOS, powered by the open-source Mole CLI",
   "author": "local",
   "license": "MIT",
   "private": true,

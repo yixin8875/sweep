@@ -17,7 +17,7 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
   const started = useRef(false)
 
   useEffect(() => {
-    return window.mole.clean.onPreview((next) => {
+    return window.sweep.clean.onPreview((next) => {
       setPreview(next)
       if (next.done) setScanning(false)
       if (next.error) {
@@ -32,7 +32,7 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
     setShowResult(false)
     setScanning(true)
     try {
-      await window.mole.clean.startPreview()
+      await window.sweep.clean.startPreview()
     } catch {
       setScanning(false)
       toast('无法启动 Mole CLI 扫描，请检查 resources/mole-cli 是否完整')
@@ -50,7 +50,7 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
     setShowResult(false)
     setCleaning(true)
     try {
-      const result = await window.mole.clean.run()
+      const result = await window.sweep.clean.run()
       if (result.ok) toast(`清理完成，释放 ${formatBytes(result.freedBytes)}`)
       else toast('清理未完成，请查看 Mole CLI 输出')
     } catch {
@@ -62,7 +62,7 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
   }
 
   const stopClean = async (): Promise<void> => {
-    await window.mole.clean.cancel()
+    await window.sweep.clean.cancel()
     toast('已请求停止清理')
   }
 

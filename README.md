@@ -1,10 +1,10 @@
-# Mole 桌面版（非官方 UI 复刻 · Tauri 2）
+# Sweep — 跨平台桌面清理工具（Tauri 2）
 
-一个跨平台桌面端 Mole 界面复刻项目：界面参考 [mole.fit/zh/windows](https://mole.fit/zh/windows)，所有扫描、清理、卸载、优化与磁盘分析操作都由开源的 [tw93/Mole](https://github.com/tw93/Mole) CLI 在本机执行。
+**Sweep** — *One sweep. Zero clutter.* 一个个人跨平台桌面清理工具：界面参考 [Mole PC](https://mole.fit/zh/windows)，所有扫描、清理、卸载、优化与磁盘分析操作都由开源的 [tw93/Mole](https://github.com/tw93/Mole) CLI 在本机执行。
 
-应用使用 **Tauri 2（Rust 后端）+ React 18（前端）**，Windows 使用系统 WebView2，macOS 使用系统 WKWebView，不再打包 Chromium。
+应用使用 **Tauri 2（Rust 后端）+ React 18（前端）**，Windows 使用系统 WebView2，macOS 使用系统 WKWebView，不打包 Chromium。
 
-本仓库与 Mole 官方无关联，仅用于学习界面与桌面端实现，不包含官方付费版本的任何代码或资源。请支持官方版本。
+本仓库是独立项目，与 Mole 官方无关联，不包含官方付费版本的任何代码或资源。请支持官方版本。
 
 ## 平台支持
 
@@ -39,7 +39,7 @@ npm install
 npm run dev
 ```
 
-`npm run dev` 会启动 Vite 与 `tauri dev`。仅调试前端时可运行 `npm run dev:renderer`，然后在浏览器打开 `http://localhost:1420`（此时 `window.mole` 不存在，界面数据与操作不可用）。
+`npm run dev` 会启动 Vite 与 `tauri dev`。仅调试前端时可运行 `npm run dev:renderer`，然后在浏览器打开 `http://localhost:1420`（此时 `window.sweep` 不存在，界面数据与操作不可用）。
 
 ### 构建与打包
 
@@ -61,7 +61,7 @@ src-tauri/target/<triple>/release/bundle/dmg/
 
 ### macOS 权限说明
 
-Mole 的清理与卸载需要读取用户目录、缓存和部分系统位置。首次运行后请在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中加入 `Mole.app` 并重新启动，否则部分扫描结果会缺失。软件页的“检查更新”依赖本机已安装的 Homebrew（`brew outdated --json=v2`）；未安装时该功能返回空列表。
+Sweep 的清理与卸载需要读取用户目录、缓存和部分系统位置。首次运行后请在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中加入 `Sweep.app` 并重新启动，否则部分扫描结果会缺失。软件页的“检查更新”依赖本机已安装的 Homebrew（`brew outdated --json=v2`）；未安装时该功能返回空列表。
 
 ### macOS 打包与签名
 
@@ -75,7 +75,7 @@ find resources/mole-cli-macos -path '*/bin/*' -type f -exec chmod +x {} +
 首次打开未签名应用需在“系统设置 → 隐私与安全性”中允许，或对已安装应用执行：
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/Mole.app
+xattr -dr com.apple.quarantine /Applications/Sweep.app
 ```
 
 对外分发建议签名并公证。Tauri CLI 会读取以下环境变量；仓库的 CI 工作流会在提供证书 secret 时自动导入证书：
@@ -104,9 +104,10 @@ src-tauri/            Tauri 2 Rust 后端
   capabilities/       Tauri 窗口权限（main / tray / cleanscreen）
   tauri.conf.json     窗口、CSP、打包与资源映射
 src/renderer/         React 界面（五个标签页、托盘面板、清洁屏幕）
-  src/lib/moleApi.ts  用 Tauri invoke/listen 实现与原 Electron preload 相同的 window.mole API
+  src/lib/sweepApi.ts 用 Tauri invoke/listen 实现渲染层的 window.sweep API
 src/shared/           前后端共享的类型
-resources/            内置 Mole CLI（GPLv3）与托盘图标（行星贴图由前端 public/ 打包）
+resources/            内置 Mole CLI（GPLv3）与 Sweep 托盘图标（行星贴图由前端 public/ 打包）
+brand/                Sweep 品牌资料：设计说明、图标概念与 1024 母版
   mole-cli/           Windows CLI（PowerShell 封装 + status.exe / analyze.exe）
   mole-cli-macos/     macOS CLI，按 arm64 / x64 分目录，含 status-go / analyze-go
 ```
@@ -122,8 +123,10 @@ resources/            内置 Mole CLI（GPLv3）与托盘图标（行星贴图�
 
 累计统计保存在 Tauri 应用数据目录下的 `state.json`：
 
-- Windows：`%APPDATA%\local.mole.pc.clone\state.json`
-- macOS：`~/Library/Application Support/local.mole.pc.clone/state.json`
+- Windows：`%APPDATA%\com.sweep.desktop\state.json`
+- macOS：`~/Library/Application Support/com.sweep.desktop/state.json`
+
+从旧的 Mole 版本升级时，首次读取会回退到 `local.mole.pc.clone/state.json`，之后的统计写入新目录。Windows 启动项备份同样迁移到 `%APPDATA%\sweep-desktop\`。
 
 ```json
 { "stats": { "cleanedBytes": 0, "uninstalled": 0, "optimized": 0 } }
@@ -135,7 +138,7 @@ resources/            内置 Mole CLI（GPLv3）与托盘图标（行星贴图�
 
 - **Mole CLI** — [tw93/Mole](https://github.com/tw93/Mole)，GPLv3。内置版本：Windows `resources/mole-cli/VERSION`（1.47.0），macOS `resources/mole-cli-macos/*/VERSION`（1.76.0）；许可证见各目录下的 `LICENSE`。本项目通过独立进程调用 CLI，未修改其源码。
 - **行星贴图** — 太阳系行星表面贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/)，CC BY 4.0。贴图经脚本投影为球体 PNG，位于 `src/renderer/public/planets/`。
-- **应用图标** — 依据 Mole 品牌标识重绘的简化 SVG，仅用于本地演示。
+- **应用图标** — Sweep 原创标识，母版见 `brand/sweep-app-icon.svg`，依据 `npx tauri icon` 生成各平台图标。
 
 ## 免责声明
 

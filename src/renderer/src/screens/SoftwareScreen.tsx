@@ -37,7 +37,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    return window.mole.software.onIcon((id, icon) => {
+    return window.sweep.software.onIcon((id, icon) => {
       setIcons((current) => (current[id] === icon ? current : { ...current, [id]: icon }))
     })
   }, [])
@@ -45,7 +45,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const loadApps = useCallback(async (force = false): Promise<void> => {
     setLoading(true)
     try {
-      const list = await window.mole.software.list(force)
+      const list = await window.sweep.software.list(force)
       setApps(list)
       setLoaded(true)
     } catch {
@@ -59,7 +59,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     setUpdatesLoading(true)
     setUpdatesError(false)
     try {
-      setUpdates(await window.mole.software.updates())
+      setUpdates(await window.sweep.software.updates())
     } catch {
       toast('无法读取可用更新')
       setUpdatesError(true)
@@ -73,7 +73,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     setStartupsLoading(true)
     setStartupsError(false)
     try {
-      const list = await window.mole.software.startups()
+      const list = await window.sweep.software.startups()
       setStartups(list as unknown as StartupItem[])
     } catch {
       toast('无法读取开机启动项')
@@ -153,7 +153,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     for (let index = 0; index < ids.length; index += 1) {
       setProgress({ done: index, total: ids.length })
       try {
-        const result = await window.mole.software.uninstall(ids[index])
+        const result = await window.sweep.software.uninstall(ids[index])
         if (result.ok) started += 1
       } catch {
         /* reported by the count below */
@@ -173,7 +173,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
       current ? current.map((entry) => (entry.name === item.name ? { ...entry, enabled: next } : entry)) : current
     )
     try {
-      const result = await window.mole.software.toggleStartup(item as unknown as Record<string, unknown>, next)
+      const result = await window.sweep.software.toggleStartup(item as unknown as Record<string, unknown>, next)
       if (!result.ok) {
         setStartups((current) =>
           current

@@ -33,11 +33,11 @@ export function TrayPanel(): JSX.Element {
   const [gpuUsage, setGpuUsage] = useState<number | null>(null)
 
   useEffect(() => {
-    void window.mole.status.start()
-    void window.mole.tray.stats().then(setStats).catch(() => undefined)
-    void window.mole.tray.keepAwake().then(setKeepAwake).catch(() => undefined)
-    const offSnapshot = window.mole.status.onSnapshot(setSnapshot)
-    const offGpu = window.mole.status.onGpu((sample) => {
+    void window.sweep.status.start()
+    void window.sweep.tray.stats().then(setStats).catch(() => undefined)
+    void window.sweep.tray.keepAwake().then(setKeepAwake).catch(() => undefined)
+    const offSnapshot = window.sweep.status.onSnapshot(setSnapshot)
+    const offGpu = window.sweep.status.onGpu((sample) => {
       if (sample.usage == null) return
       setGpuUsage(sample.usage)
       setGpuHistory((history) => [...history.slice(-47), sample.usage ?? 0])
@@ -95,14 +95,14 @@ export function TrayPanel(): JSX.Element {
     percent >= 70 ? '高负载' : percent >= 35 ? '中等' : '低负载'
 
   const toggleKeepAwake = async (): Promise<void> => {
-    const next = await window.mole.tray.setKeepAwake(!keepAwake)
+    const next = await window.sweep.tray.setKeepAwake(!keepAwake)
     setKeepAwake(next)
   }
 
   return (
     <div className="tray-shell">
       <div className="tray-panel">
-        <div className="tray-health" onClick={() => void window.mole.tray.openMain()}>
+        <div className="tray-health" onClick={() => void window.sweep.tray.openMain()}>
           <img className="tray-sun" src="planets/sun.png" alt="" draggable={false} />
           <div style={{ minWidth: 0 }}>
             <div className="tray-score">
@@ -278,7 +278,7 @@ export function TrayPanel(): JSX.Element {
             </svg>
             常亮
           </button>
-          <button className="tray-action" onClick={() => void window.mole.tray.startCleanScreen()}>
+          <button className="tray-action" onClick={() => void window.sweep.tray.startCleanScreen()}>
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
               <path d="M3 3l10 10M6.4 2.2l7.4 7.4-2.1 2.1L4.3 4.3z" />
             </svg>
