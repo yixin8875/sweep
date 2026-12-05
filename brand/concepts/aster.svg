@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Aster icon concept">
+  <defs>
+    <radialGradient id="aster-bg" cx="30%" cy="22%" r="95%">
+      <stop offset="0" stop-color="#1E2B47"/>
+      <stop offset="0.55" stop-color="#111B2E"/>
+      <stop offset="1" stop-color="#080E1A"/>
+    </radialGradient>
+    <linearGradient id="aster-ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFD98C"/>
+      <stop offset="0.5" stop-color="#F0B24A"/>
+      <stop offset="1" stop-color="#C07A26"/>
+    </linearGradient>
+    <radialGradient id="aster-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#FFF3D8" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#FFF3D8" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="aster-soft" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#aster-bg)"/>
+  <rect x="10" y="10" width="1004" height="1004" rx="216" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="4"/>
+  <circle cx="512" cy="512" r="356" fill="none" stroke="#FFFFFF" stroke-opacity="0.035" stroke-width="2"/>
+  <circle cx="512" cy="512" r="170" fill="url(#aster-glow)" filter="url(#aster-soft)"/>
+  <g transform="rotate(155 512 512)">
+    <ellipse cx="512" cy="512" rx="300" ry="198" fill="none" stroke="url(#aster-ring)" stroke-width="30" stroke-linecap="round" stroke-dasharray="1375 206"/>
+    <circle cx="812" cy="452" r="10" fill="#F7F5F2" fill-opacity="0.85"/>
+    <circle cx="786" cy="414" r="7" fill="#F0B24A" fill-opacity="0.7"/>
+    <circle cx="750" cy="380" r="5" fill="#F0B24A" fill-opacity="0.45"/>
+  </g>
+  <path d="M512 330 C 526 462 562 498 694 512 C 562 526 526 562 512 694 C 498 562 462 526 330 512 C 462 498 498 462 512 330 Z" fill="#F7F5F2"/>
+</svg>

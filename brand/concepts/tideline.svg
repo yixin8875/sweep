@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Tideline icon concept">
+  <defs>
+    <radialGradient id="tide-bg" cx="30%" cy="20%" r="95%">
+      <stop offset="0" stop-color="#10303A"/>
+      <stop offset="0.6" stop-color="#0A1A21"/>
+      <stop offset="1" stop-color="#061116"/>
+    </radialGradient>
+    <linearGradient id="tide-wave" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8FE3D2"/>
+      <stop offset="1" stop-color="#3FA997"/>
+    </linearGradient>
+    <radialGradient id="tide-pearl" cx="35%" cy="30%" r="75%">
+      <stop offset="0" stop-color="#FFF9EC"/>
+      <stop offset="1" stop-color="#DECFB4"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#tide-bg)"/>
+  <rect x="10" y="10" width="1004" height="1004" rx="216" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="4"/>
+  <circle cx="700" cy="340" r="92" fill="url(#tide-pearl)"/>
+  <path d="M110 650 C 240 560 350 710 480 640 C 610 570 720 700 920 590" fill="none" stroke="url(#tide-wave)" stroke-width="46" stroke-linecap="round"/>
+  <path d="M150 760 C 280 690 400 810 540 740 C 660 680 760 760 900 700" fill="none" stroke="#8FE3D2" stroke-opacity="0.18" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="250" cy="790" r="11" fill="#8FE3D2" fill-opacity="0.5"/>
+  <circle cx="330" cy="820" r="7" fill="#8FE3D2" fill-opacity="0.32"/>
+  <circle cx="405" cy="842" r="4" fill="#8FE3D2" fill-opacity="0.2"/>
+</svg>
