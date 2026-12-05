@@ -1,6 +1,8 @@
 mod cli;
 mod commands;
+mod paths;
 mod state;
+mod task;
 mod tray;
 mod types;
 
@@ -61,6 +63,7 @@ pub fn run() {
             commands::app_version,
             commands::app_open_external,
             commands::app_hide,
+            commands::app_quit,
             commands::clean_preview_start,
             commands::clean_preview_cancel,
             commands::clean_run,

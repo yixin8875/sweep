@@ -90,12 +90,32 @@ export interface CleanSection {
 }
 
 export interface CleanPreview {
+  runId: number
   sections: CleanSection[]
   totalBytes: number
   itemCount: number
   freeBytes: number | null
   partial: boolean
+  permissionLimited: boolean
   done: boolean
+  error?: string
+}
+
+export type TaskStatus = 'running' | 'completed' | 'cancelled' | 'timeout' | 'failed'
+
+export interface TaskResult {
+  ok: boolean
+  status: TaskStatus
+  exitCode: number | null
+  freedBytes: number
+  summary?: string
+  error?: string
+  outputTail: string[]
+}
+
+export interface TaskState {
+  kind: 'preview' | 'clean' | 'optimize'
+  status: TaskStatus
   error?: string
 }
 
@@ -110,6 +130,7 @@ export interface UninstallApp {
   size_bytes: number | null
   icon?: string | null
   uninstallString?: string | null
+  unsupportedReason?: string
 }
 
 export interface AnalyzeEntry {
@@ -134,13 +155,18 @@ export interface AnalyzeResult {
 }
 
 export interface StartupItem {
+  id: string
   name: string
   command: string
   source: 'registry' | 'folder' | 'disabled'
+  origin?: 'registry' | 'folder'
   hive?: string
   scope: 'user' | 'system'
   enabled: boolean
+  needs_admin?: boolean
   path?: string
+  backup?: string
+  label?: string
 }
 
 export interface UpdateItem {
@@ -148,6 +174,12 @@ export interface UpdateItem {
   id: string
   current: string
   available: string
+}
+
+export interface UpdatesPayload {
+  items: UpdateItem[]
+  tool: 'winget' | 'brew' | 'missing' | string
+  error?: string
 }
 
 export interface AppStats {

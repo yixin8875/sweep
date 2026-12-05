@@ -1,8 +1,9 @@
+use serde_json::json;
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
 };
 
@@ -36,12 +37,7 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main(app),
             "panel" => toggle_tray(app),
-            "quit" => {
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.set_quitting();
-                }
-                app.exit(0);
-            }
+            "quit" => request_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -64,22 +60,19 @@ pub fn create_tray_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow
     if let Some(window) = app.get_webview_window("tray") {
         return Ok(window);
     }
-    let window = WebviewWindowBuilder::new(
-        app,
-        "tray",
-        WebviewUrl::App("index.html?route=tray".into()),
-    )
-    .title("Sweep")
-    .inner_size(TRAY_WIDTH, TRAY_MAX_HEIGHT)
-    .min_inner_size(TRAY_WIDTH, 420.0)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .visible(false)
-    .shadow(true)
-    .build()?;
+    let window =
+        WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("index.html?route=tray".into()))
+            .title("Sweep")
+            .inner_size(TRAY_WIDTH, TRAY_MAX_HEIGHT)
+            .min_inner_size(TRAY_WIDTH, 420.0)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .shadow(true)
+            .build()?;
 
     let handle = window.clone();
     window.on_window_event(move |event| {
@@ -105,6 +98,7 @@ pub fn toggle_tray(app: &AppHandle) {
     position_tray(&window);
     let _ = window.show();
     let _ = window.set_focus();
+    let _ = app.emit("tray:shown", ());
 }
 
 fn position_tray(window: &tauri::WebviewWindow) {
@@ -118,15 +112,37 @@ fn position_tray(window: &tauri::WebviewWindow) {
     };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
-    let logical_height =
-        ((area.size.height as f64 / scale) - 24.0).clamp(420.0, TRAY_MAX_HEIGHT);
+    let logical_height = ((area.size.height as f64 / scale) - 24.0).clamp(420.0, TRAY_MAX_HEIGHT);
     let _ = window.set_size(LogicalSize::new(TRAY_WIDTH, logical_height));
     let width = (TRAY_WIDTH * scale).round() as i32;
     let height = (logical_height * scale).round() as i32;
     let margin = (12.0 * scale).round() as i32;
     let x = area.position.x + area.size.width as i32 - width - margin;
-    let y = area.position.y + area.size.height as i32 - height - margin;
+    // macOS panel drops from the menu bar (top-right); Windows keeps the
+    // familiar bottom-right flyout above the taskbar.
+    let y = if cfg!(target_os = "macos") {
+        area.position.y + margin
+    } else {
+        area.position.y + area.size.height as i32 - height - margin
+    };
     let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+pub fn request_quit(app: &AppHandle) {
+    let active = app
+        .try_state::<AppState>()
+        .and_then(|state| state.tasks.active());
+    if let Some(kind) = active {
+        // Never drop a running cleaner without asking: show the main window
+        // and let the renderer confirm before cancelling and exiting.
+        show_main(app);
+        let _ = app.emit("app:quit-requested", json!({ "kind": kind }));
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.set_quitting();
+    }
+    app.exit(0);
 }
 
 pub fn hide_tray(app: &AppHandle) {

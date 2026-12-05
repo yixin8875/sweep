@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     path::{Path, PathBuf},
     process::Stdio,
@@ -7,8 +7,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(target_os = "macos")]
-use std::collections::HashSet;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -25,14 +23,14 @@ use tokio::{
     time::timeout,
 };
 
+use crate::paths::{self, strip_verbatim};
 use crate::types::{
-    CliInfo, CleanItem, CleanPreview, CleanSection, DiskUsage, HardwareExtra, IconPayload,
-    OutputEvent, ProcessRef, RunResult, TrashResult, UninstallApp, UpdateItem,
+    CleanItem, CleanPreview, CleanSection, CliInfo, DiskUsage, HardwareExtra, IconPayload,
+    OutputEvent, ProcessRef, RunResult, TrashResult, UninstallApp, UpdateItem, UpdatesPayload,
 };
 
-static ANSI_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\x1B\[[0-9;?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07").expect("ansi regex")
-});
+static ANSI_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\x1B\[[0-9;?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07").expect("ansi regex"));
 static WIN_ITEM_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)^\s*(.*?)\s*\((?:(\d+)\s+items?,\s*)?([\d.]+)\s*([KMGT]?B)\s+dry\)")
         .expect("windows dry item regex")
@@ -43,14 +41,12 @@ static POTENTIAL_RE: Lazy<Regex> = Lazy::new(|| {
     )
     .expect("potential regex")
 });
-static FREE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)Free space:\s*([\d.]+)\s*([KMGT]?B)").expect("free regex")
-});
+static FREE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)Free space:\s*([\d.]+)\s*([KMGT]?B)").expect("free regex"));
 static SIZE_TAIL_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)([\d.]+)\s*([KMGT]?B)\s*$").expect("size tail regex"));
 static COUNT_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(\d+)\s+(?:items?|files?|dirs?|directories|projects?)")
-        .expect("count regex")
+    Regex::new(r"(?i)(\d+)\s+(?:items?|files?|dirs?|directories|projects?)").expect("count regex")
 });
 static MAC_WOULD_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)^\s*(.*?)\s*·\s*would (?:free|clean)\s+(?:about\s+)?([\d.]+)\s*([KMGT]?B)")
@@ -59,8 +55,7 @@ static MAC_WOULD_RE: Lazy<Regex> = Lazy::new(|| {
 #[cfg(target_os = "macos")]
 static SIZE_TEXT_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)([\d.]+)\s*([KMGT]?B)").expect("size text regex"));
-static COLS_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\s{2,}").expect("column split regex"));
+static COLS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s{2,}").expect("column split regex"));
 
 static APP_ICON_CACHE: Lazy<Mutex<HashMap<String, Option<String>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
@@ -184,7 +179,12 @@ fn mac_dry_line(raw: &str) -> Option<(String, u64, u64)> {
     Some((label, size, 0))
 }
 
-pub fn parse_clean_preview(text: &str, done: bool, error: Option<String>) -> CleanPreview {
+pub fn parse_clean_preview(
+    text: &str,
+    done: bool,
+    error: Option<String>,
+    run_id: u64,
+) -> CleanPreview {
     let clean = strip_ansi(text).replace('\r', "");
     let mut sections: Vec<CleanSection> = Vec::new();
     let mut current: Option<usize> = None;
@@ -210,7 +210,11 @@ pub fn parse_clean_preview(text: &str, done: bool, error: Option<String>) -> Cle
             if is_noise(&label) {
                 continue;
             }
-            let name = if label.is_empty() { "缓存".to_string() } else { label };
+            let name = if label.is_empty() {
+                "缓存".to_string()
+            } else {
+                label
+            };
             let bytes = size_to_bytes(
                 capture.get(3).map(|m| m.as_str()).unwrap_or("0"),
                 capture.get(4).map(|m| m.as_str()).unwrap_or("B"),
@@ -220,10 +224,17 @@ pub fn parse_clean_preview(text: &str, done: bool, error: Option<String>) -> Cle
                 .and_then(|m| m.as_str().parse::<u64>().ok())
                 .unwrap_or(1);
             let index = current.unwrap_or_else(|| {
-                sections.push(CleanSection { name: "其他".into(), items: Vec::new() });
+                sections.push(CleanSection {
+                    name: "其他".into(),
+                    items: Vec::new(),
+                });
                 sections.len() - 1
             });
-            sections[index].items.push(CleanItem { name, size_bytes: bytes, count });
+            sections[index].items.push(CleanItem {
+                name,
+                size_bytes: bytes,
+                count,
+            });
             item_count += count;
             computed += bytes;
             continue;
@@ -231,16 +242,28 @@ pub fn parse_clean_preview(text: &str, done: bool, error: Option<String>) -> Cle
 
         if let Some((name, bytes, count)) = mac_dry_line(line) {
             let index = current.unwrap_or_else(|| {
-                sections.push(CleanSection { name: "其他".into(), items: Vec::new() });
+                sections.push(CleanSection {
+                    name: "其他".into(),
+                    items: Vec::new(),
+                });
                 sections.len() - 1
             });
-            sections[index].items.push(CleanItem { name, size_bytes: bytes, count });
+            sections[index].items.push(CleanItem {
+                name,
+                size_bytes: bytes,
+                count,
+            });
             item_count += count.max(1);
             computed += bytes;
             continue;
         }
 
-        if !raw.chars().next().map(|c| c.is_whitespace()).unwrap_or(true) {
+        if !raw
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace())
+            .unwrap_or(true)
+        {
             let label = clean_label(raw);
             if !label.is_empty()
                 && !is_meta(&label)
@@ -252,7 +275,10 @@ pub fn parse_clean_preview(text: &str, done: bool, error: Option<String>) -> Cle
                 && !label.starts_with('#')
                 && !label.starts_with('=')
             {
-                sections.push(CleanSection { name: label, items: Vec::new() });
+                sections.push(CleanSection {
+                    name: label,
+                    items: Vec::new(),
+                });
                 current = Some(sections.len() - 1);
             }
         }
@@ -289,17 +315,33 @@ pub fn parse_clean_preview(text: &str, done: bool, error: Option<String>) -> Cle
                 .into_iter()
                 .filter_map(|name| by_name.remove(&name))
                 .collect();
-            CleanSection { name: section.name, items }
+            CleanSection {
+                name: section.name,
+                items,
+            }
         })
         .collect::<Vec<_>>();
 
     let failed = error.is_some();
+    let lower = clean.to_lowercase();
+    let permission_limited = [
+        "permission denied",
+        "access denied",
+        "requires administrator",
+        "需要管理员",
+        "权限不足",
+        "无法访问",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
     CleanPreview {
+        run_id,
         sections: merged,
         total_bytes: if failed { 0 } else { total_bytes },
         item_count: if failed { 0 } else { summary_count },
         free_bytes,
         partial: !done,
+        permission_limited,
         done,
         error,
     }
@@ -319,20 +361,6 @@ pub fn resources_dir(app: &AppHandle) -> PathBuf {
             .resource_dir()
             .unwrap_or_else(|_| PathBuf::from(".")),
     )
-}
-
-/// Tauri returns canonical Windows paths prefixed with `\\?\`. PowerShell's
-/// Join-Path (used by mole.ps1 to locate its bin directory) rejects those,
-/// so hand the CLI a plain drive path.
-fn strip_verbatim(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
-    }
-    path
 }
 
 pub fn discover(app: &AppHandle) -> Option<CliPaths> {
@@ -359,7 +387,11 @@ pub fn discover(app: &AppHandle) -> Option<CliPaths> {
 
     #[cfg(target_os = "macos")]
     {
-        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
         let root = resources.join("mole-cli-macos").join(arch);
         let mole_script = root.join("mole");
         if !mole_script.exists() {
@@ -439,7 +471,11 @@ fn encode_ps(script: &str) -> String {
 fn spawn_mole(cli: &CliPaths, args: &[&str], piped_stdin: bool) -> std::io::Result<Child> {
     #[cfg(windows)]
     {
-        let quoted = args.iter().map(|arg| ps_quote(arg)).collect::<Vec<_>>().join(" ");
+        let quoted = args
+            .iter()
+            .map(|arg| ps_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
         let script = format!(
             "& {} {}; exit $LASTEXITCODE",
             ps_quote(&cli.mole_script.to_string_lossy()),
@@ -489,6 +525,10 @@ fn spawn_mole(cli: &CliPaths, args: &[&str], piped_stdin: bool) -> std::io::Resu
         } else {
             command.stdin(Stdio::null());
         }
+        // Give the CLI its own process group so cancellation can signal the
+        // whole tree with kill(-pid).
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
         return command.spawn();
     }
 
@@ -581,7 +621,9 @@ async fn run_cli_capture(cli: &CliPaths, args: &[&str], timeout_ms: u64) -> Resu
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr)).trim().to_string();
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr))
+            .trim()
+            .to_string();
         Err(if stderr.is_empty() {
             "Mole CLI failed".to_string()
         } else {
@@ -593,7 +635,9 @@ async fn run_cli_capture(cli: &CliPaths, args: &[&str], timeout_ms: u64) -> Resu
 pub fn disk_usage(target: &str) -> Option<DiskUsage> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let wanted = Path::new(target);
-    let canonical = wanted.canonicalize().unwrap_or_else(|_| wanted.to_path_buf());
+    let canonical = wanted
+        .canonicalize()
+        .unwrap_or_else(|_| wanted.to_path_buf());
     let mut best: Option<&sysinfo::Disk> = None;
     for disk in disks.list() {
         let mount = disk.mount_point();
@@ -630,7 +674,10 @@ fn parse_size_text(text: &str) -> Option<u64> {
         return None;
     }
     let capture = SIZE_TEXT_RE.captures(&value)?;
-    Some(size_to_bytes(capture.get(1)?.as_str(), capture.get(2)?.as_str()))
+    Some(size_to_bytes(
+        capture.get(1)?.as_str(),
+        capture.get(2)?.as_str(),
+    ))
 }
 
 fn json_array(value: &str) -> Option<Vec<Value>> {
@@ -703,10 +750,15 @@ async fn registry_apps() -> Vec<Value> {
     }
 }
 
-pub async fn list_apps(cli: &CliPaths, _force: bool) -> Result<Vec<UninstallApp>, String> {
+pub async fn list_apps(cli: &CliPaths, force: bool) -> Result<Vec<UninstallApp>, String> {
+    let mut list_args = vec!["uninstall", "--list"];
+    if force {
+        list_args.push("--rescan");
+    }
+
     #[cfg(windows)]
     {
-        let output = run_cli_capture(cli, &["uninstall", "--list"], 240_000).await?;
+        let output = run_cli_capture(cli, &list_args, 240_000).await?;
         let items = json_array(&output).ok_or_else(|| "Mole CLI 未返回软件列表".to_string())?;
         let registry = registry_apps().await;
         let mut by_name: HashMap<String, Value> = HashMap::new();
@@ -736,10 +788,20 @@ pub async fn list_apps(cli: &CliPaths, _force: bool) -> Result<Vec<UninstallApp>
                 .and_then(|entry| value_string(entry, "icon"))
                 .or_else(|| registry_item.and_then(|entry| value_string(entry, "location")))
                 .or_else(|| value_string(&item, "path"));
+            let id = value_string(&item, "id").unwrap_or_default();
+            let source = value_string(&item, "source").unwrap_or_default();
+            let unsupported_reason =
+                if source.to_lowercase().contains("appx") || id.starts_with("appx:") {
+                    Some("商店应用请在 Windows 设置中卸载".to_string())
+                } else if uninstall_string.is_none() {
+                    Some("未找到该应用的卸载程序".to_string())
+                } else {
+                    None
+                };
             apps.push(UninstallApp {
                 name,
-                id: value_string(&item, "id").unwrap_or_default(),
-                source: value_string(&item, "source").unwrap_or_default(),
+                id,
+                source,
                 version: value_string(&item, "version"),
                 publisher,
                 path: value_string(&item, "path"),
@@ -748,6 +810,7 @@ pub async fn list_apps(cli: &CliPaths, _force: bool) -> Result<Vec<UninstallApp>
                 icon: value_string(&item, "icon"),
                 uninstall_string,
                 icon_source,
+                unsupported_reason,
             });
         }
         return Ok(apps);
@@ -755,7 +818,7 @@ pub async fn list_apps(cli: &CliPaths, _force: bool) -> Result<Vec<UninstallApp>
 
     #[cfg(target_os = "macos")]
     {
-        let output = run_cli_capture(cli, &["uninstall", "--list"], 240_000).await?;
+        let output = run_cli_capture(cli, &list_args, 240_000).await?;
         let items = json_array(&output).ok_or_else(|| "Mole CLI 未返回软件列表".to_string())?;
         let mut apps = Vec::new();
         for item in items {
@@ -765,6 +828,13 @@ pub async fn list_apps(cli: &CliPaths, _force: bool) -> Result<Vec<UninstallApp>
             let path = value_string(&item, "path");
             let bundle_id = value_string(&item, "bundle_id");
             let size = value_string(&item, "size");
+            let unsupported_reason = match path.as_deref() {
+                None => Some("未找到应用位置".to_string()),
+                Some(value) if !Path::new(value).exists() => {
+                    Some("应用已不存在，请刷新列表".to_string())
+                }
+                _ => None,
+            };
             apps.push(UninstallApp {
                 name,
                 id: bundle_id.or_else(|| path.clone()).unwrap_or_default(),
@@ -777,6 +847,7 @@ pub async fn list_apps(cli: &CliPaths, _force: bool) -> Result<Vec<UninstallApp>
                 icon: None,
                 uninstall_string: path.clone(),
                 icon_source: path,
+                unsupported_reason,
             });
         }
         return Ok(apps);
@@ -796,7 +867,10 @@ fn find_exe(dir: &Path, app_name: &str) -> Option<PathBuf> {
     let mut exes: Vec<(PathBuf, u64)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.eq_ignore_ascii_case("exe"))
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("exe"))
             != Some(true)
         {
             continue;
@@ -914,7 +988,9 @@ async fn extract_icon_macos(path: &Path) -> Option<String> {
             }
         }
     }
-    let source = candidates.into_iter().find(|candidate| candidate.exists())?;
+    let source = candidates
+        .into_iter()
+        .find(|candidate| candidate.exists())?;
     let temp = env::temp_dir().join(format!(
         "mole-icon-{}-{}.png",
         std::process::id(),
@@ -990,7 +1066,10 @@ pub async fn resolve_app_icons(app: AppHandle, apps: Vec<UninstallApp>) {
             if let Some(icon) = cached {
                 let _ = app.emit(
                     "software:icon",
-                    IconPayload { id: item.id, icon: Some(icon) },
+                    IconPayload {
+                        id: item.id,
+                        icon: Some(icon),
+                    },
                 );
             }
             continue;
@@ -1006,7 +1085,10 @@ pub async fn resolve_app_icons(app: AppHandle, apps: Vec<UninstallApp>) {
             if let Some(icon) = icon {
                 let _ = app.emit(
                     "software:icon",
-                    IconPayload { id: item.id, icon: Some(icon) },
+                    IconPayload {
+                        id: item.id,
+                        icon: Some(icon),
+                    },
                 );
             }
         });
@@ -1015,6 +1097,10 @@ pub async fn resolve_app_icons(app: AppHandle, apps: Vec<UninstallApp>) {
 }
 
 pub async fn uninstall_app(cli: &CliPaths, app: &UninstallApp) -> RunResult {
+    if let Some(reason) = app.unsupported_reason.as_deref() {
+        return RunResult::error(reason);
+    }
+
     #[cfg(windows)]
     {
         let _ = cli;
@@ -1056,10 +1142,17 @@ pub async fn uninstall_app(cli: &CliPaths, app: &UninstallApp) -> RunResult {
     }
 }
 
-pub async fn list_updates() -> Vec<UpdateItem> {
+pub async fn list_updates() -> UpdatesPayload {
     #[cfg(windows)]
     {
-        let output = run_program(
+        if run_program("winget", &["--version"], 10_000).await.is_err() {
+            return UpdatesPayload {
+                items: Vec::new(),
+                tool: "missing".into(),
+                error: Some("未检测到 winget".into()),
+            };
+        }
+        let output = match run_program(
             "winget",
             &[
                 "upgrade",
@@ -1070,7 +1163,16 @@ pub async fn list_updates() -> Vec<UpdateItem> {
             90_000,
         )
         .await
-        .unwrap_or_default();
+        {
+            Ok(output) => output,
+            Err(error) => {
+                return UpdatesPayload {
+                    items: Vec::new(),
+                    tool: "winget".into(),
+                    error: Some(error),
+                };
+            }
+        };
         let clean = strip_ansi(&output).replace('\r', "");
         let lines = clean.split('\n').collect::<Vec<_>>();
         let mut start = None;
@@ -1081,7 +1183,20 @@ pub async fn list_updates() -> Vec<UpdateItem> {
             }
         }
         let Some(start) = start else {
-            return Vec::new();
+            let lower = clean.to_lowercase();
+            let message = if lower.contains("no installed package")
+                || lower.contains("no applicable upgrade")
+                || clean.contains("没有")
+            {
+                None
+            } else {
+                Some("无法解析 winget 输出".to_string())
+            };
+            return UpdatesPayload {
+                items: Vec::new(),
+                tool: "winget".into(),
+                error: message,
+            };
         };
         let mut items = Vec::new();
         for line in lines.iter().skip(start) {
@@ -1100,25 +1215,65 @@ pub async fn list_updates() -> Vec<UpdateItem> {
                 .map(str::trim)
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>();
-            if columns.len() >= 4 {
-                items.push(UpdateItem {
+            let parsed = match columns.len() {
+                0..=3 => None,
+                4 => Some(UpdateItem {
                     name: columns[0].to_string(),
                     id: columns[1].to_string(),
                     current: columns[2].to_string(),
                     available: columns[3].to_string(),
-                });
+                }),
+                len => {
+                    let id_at = len - 4;
+                    Some(UpdateItem {
+                        name: columns[..id_at].join(" "),
+                        id: columns[id_at].to_string(),
+                        current: columns[id_at + 1].to_string(),
+                        available: columns[id_at + 2].to_string(),
+                    })
+                }
+            };
+            if let Some(item) = parsed {
+                if !item.id.is_empty() {
+                    items.push(item);
+                }
             }
         }
-        return items.into_iter().take(60).collect();
+        return UpdatesPayload {
+            items: items.into_iter().take(60).collect(),
+            tool: "winget".into(),
+            error: None,
+        };
     }
 
     #[cfg(target_os = "macos")]
     {
-        let Ok(output) = run_program("brew", &["outdated", "--json=v2"], 90_000).await else {
-            return Vec::new();
+        if run_program("brew", &["--version"], 10_000).await.is_err() {
+            return UpdatesPayload {
+                items: Vec::new(),
+                tool: "missing".into(),
+                error: Some("未检测到 Homebrew".into()),
+            };
+        }
+        let output = match run_program("brew", &["outdated", "--json=v2"], 90_000).await {
+            Ok(output) => output,
+            Err(error) => {
+                return UpdatesPayload {
+                    items: Vec::new(),
+                    tool: "brew".into(),
+                    error: Some(error),
+                };
+            }
         };
-        let Ok(value) = serde_json::from_str::<Value>(&output) else {
-            return Vec::new();
+        let value = match serde_json::from_str::<Value>(&output) {
+            Ok(value) => value,
+            Err(error) => {
+                return UpdatesPayload {
+                    items: Vec::new(),
+                    tool: "brew".into(),
+                    error: Some(format!("无法解析 brew 输出：{error}")),
+                };
+            }
         };
         let mut items = Vec::new();
         for key in ["formulae", "casks"] {
@@ -1152,11 +1307,19 @@ pub async fn list_updates() -> Vec<UpdateItem> {
             }
         }
         items.truncate(60);
-        return items;
+        return UpdatesPayload {
+            items,
+            tool: "brew".into(),
+            error: None,
+        };
     }
 
     #[allow(unreachable_code)]
-    Vec::new()
+    UpdatesPayload {
+        items: Vec::new(),
+        tool: "missing".into(),
+        error: Some("当前平台不支持更新检查".into()),
+    }
 }
 
 pub async fn list_startups() -> Vec<Value> {
@@ -1173,25 +1336,88 @@ pub async fn list_startups() -> Vec<Value> {
       if (Test-Path $h.path) {
         $key = Get-Item $h.path;
         foreach ($name in $key.GetValueNames()) {
-          $items += [pscustomobject]@{ name=$name; command=[string]$key.GetValue($name); source='registry'; hive=$h.path; scope=$h.scope; enabled=$true }
+          $items += [pscustomobject]@{ id=('win:reg|' + $h.path + '|' + $name); name=$name; command=[string]$key.GetValue($name); source='registry'; hive=$h.path; scope=$h.scope; enabled=$true; needs_admin=($h.hive -ne 'HKCU'); origin='registry' }
         }
       }
     }
-    $folders = @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'));
+    $folders = @(
+      @{ path=[Environment]::GetFolderPath('Startup'); scope='user'; admin=$false },
+      @{ path=[Environment]::GetFolderPath('CommonStartup'); scope='system'; admin=$true }
+    );
     foreach ($folder in $folders) {
-      if (Test-Path $folder) {
-        Get-ChildItem $folder -File -ErrorAction SilentlyContinue | ForEach-Object {
-          $items += [pscustomobject]@{ name=$_.BaseName; command=$_.FullName; source='folder'; hive=''; scope='user'; enabled=$true; path=$_.FullName }
+      if (Test-Path $folder.path) {
+        Get-ChildItem $folder.path -File -ErrorAction SilentlyContinue | ForEach-Object {
+          $items += [pscustomobject]@{ id=('win:folder|' + $_.FullName); name=$_.BaseName; command=$_.FullName; source='folder'; hive=''; scope=$folder.scope; enabled=$true; needs_admin=$folder.admin; origin='folder'; path=$_.FullName }
         }
+      }
+    }
+    $backupDir = Join-Path $env:APPDATA 'sweep-desktop';
+    if (Test-Path $backupDir) {
+      Get-ChildItem $backupDir -Filter 'startup-*.json' -File -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+          $b = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction Stop | ConvertFrom-Json;
+          if ($b -and $b.name) {
+            $origin = if ($b.origin) { [string]$b.origin } elseif ($b.hive) { 'registry' } else { 'folder' };
+            $hive = [string]$b.hive;
+            $scope = if ($b.scope) { [string]$b.scope } elseif ($hive -like 'HKLM*') { 'system' } else { 'user' };
+            $cmd = if ($origin -eq 'registry') { [string]$b.value } else { [string]$b.path };
+            $items += [pscustomobject]@{ id=('win:disabled|' + $_.Name); name=[string]$b.name; command=$cmd; source='disabled'; origin=$origin; hive=$hive; scope=$scope; enabled=$false; needs_admin=(($hive -like 'HKLM*') -or ($scope -eq 'system')); path=[string]$b.path; backup=$_.Name }
+          }
+        } catch {}
       }
     }
     ConvertTo-Json -InputObject @($items) -Compress -Depth 3"#;
         let output = run_powershell(script, 30_000).await.unwrap_or_default();
-        return match json_value_from_text(&output) {
+        let mut items = match json_value_from_text(&output) {
             Some(Value::Array(items)) => items,
             Some(item @ Value::Object(_)) => vec![item],
             _ => Vec::new(),
         };
+        // A backup is only shown while its entry is absent from the live lists;
+        // once the item is restored (or re-created by the app itself) the backup
+        // must not appear a second time.
+        let live: HashSet<(String, String)> = items
+            .iter()
+            .filter(|item| item.get("source").and_then(Value::as_str) != Some("disabled"))
+            .map(|item| {
+                let origin = item.get("origin").and_then(Value::as_str).unwrap_or("");
+                let key = if origin == "folder"
+                    || item.get("source").and_then(Value::as_str) == Some("folder")
+                {
+                    item.get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    format!(
+                        "{}|{}",
+                        item.get("hive").and_then(Value::as_str).unwrap_or(""),
+                        item.get("name").and_then(Value::as_str).unwrap_or("")
+                    )
+                };
+                (origin.to_string(), key)
+            })
+            .collect();
+        items.retain(|item| {
+            if item.get("source").and_then(Value::as_str) != Some("disabled") {
+                return true;
+            }
+            let origin = item.get("origin").and_then(Value::as_str).unwrap_or("");
+            let key = if origin == "folder" {
+                item.get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                format!(
+                    "{}|{}",
+                    item.get("hive").and_then(Value::as_str).unwrap_or(""),
+                    item.get("name").and_then(Value::as_str).unwrap_or("")
+                )
+            };
+            !live.contains(&(origin.to_string(), key))
+        });
+        return items;
     }
 
     #[cfg(target_os = "macos")]
@@ -1259,16 +1485,28 @@ pub async fn list_startups() -> Vec<Value> {
                             .collect::<Vec<_>>()
                             .join(" ")
                     })
-                    .or_else(|| value.get("Program").and_then(Value::as_str).map(ToOwned::to_owned))
+                    .or_else(|| {
+                        value
+                            .get("Program")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
                     .unwrap_or_default();
-                let disabled = value.get("Disabled").and_then(Value::as_bool).unwrap_or(false);
+                let disabled = value
+                    .get("Disabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let path_text = path.to_string_lossy().to_string();
                 items.push(json!({
+                    "id": format!("mac:plist|{path_text}"),
                     "name": label,
                     "command": command,
                     "source": "folder",
+                    "origin": "folder",
                     "scope": scope,
                     "enabled": !disabled && loaded.contains(&label),
-                    "path": path.to_string_lossy(),
+                    "needs_admin": scope == "system",
+                    "path": path_text.clone(),
                     "label": label,
                 }));
             }
@@ -1280,6 +1518,37 @@ pub async fn list_startups() -> Vec<Value> {
     Vec::new()
 }
 
+#[cfg(windows)]
+fn startup_backup_name(seed: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    seed.hash(&mut hasher);
+    format!("startup-{:016x}.json", hasher.finish())
+}
+
+#[cfg(windows)]
+fn startup_script_result(output: Result<String, String>) -> RunResult {
+    let text = match output {
+        Ok(text) => text,
+        Err(error) => {
+            return if error.contains("NEED_ADMIN") {
+                RunResult::error("需要管理员权限：请以管理员身份运行 Sweep 后重试")
+            } else {
+                RunResult::error(format!("修改启动项失败：{error}"))
+            }
+        }
+    };
+    let trimmed = text.trim();
+    if let Some(message) = trimmed.strip_prefix("ERROR:") {
+        let message = message.trim();
+        if message.contains("NEED_ADMIN") {
+            return RunResult::error("需要管理员权限：请以管理员身份运行 Sweep 后重试");
+        }
+        return RunResult::error(format!("修改启动项失败：{message}"));
+    }
+    RunResult::ok()
+}
+
 pub async fn set_startup_enabled(item: &Value, enabled: bool) -> RunResult {
     let name = item.get("name").and_then(Value::as_str).unwrap_or("");
     if name.is_empty() {
@@ -1288,52 +1557,150 @@ pub async fn set_startup_enabled(item: &Value, enabled: bool) -> RunResult {
 
     #[cfg(windows)]
     {
-        let hive = item.get("hive").and_then(Value::as_str).unwrap_or("");
         let source = item.get("source").and_then(Value::as_str).unwrap_or("");
-        if hive.is_empty() || source != "registry" {
-            return RunResult::error("启动文件夹项目前仅支持查看");
+        let origin = item
+            .get("origin")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(if source == "folder" {
+                "folder"
+            } else {
+                "registry"
+            });
+        let hive = item.get("hive").and_then(Value::as_str).unwrap_or("");
+        let scope =
+            item.get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or(if hive.starts_with("HKLM") {
+                    "system"
+                } else {
+                    "user"
+                });
+        let path = item.get("path").and_then(Value::as_str).unwrap_or("");
+        let backup = item
+            .get("backup")
+            .and_then(Value::as_str)
+            .and_then(|value| Path::new(value).file_name())
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+
+        if !enabled {
+            return match source {
+                "registry" if !hive.is_empty() => {
+                    let backup_name = startup_backup_name(&format!("registry|{hive}|{name}"));
+                    let script = r#"$ErrorActionPreference='Stop';
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);
+try {
+  if (-not $admin -and __HIVE__ -like 'HKLM*') { throw 'NEED_ADMIN' }
+  $key = Get-Item -LiteralPath __HIVE__ -ErrorAction Stop;
+  $value = [string]$key.GetValue(__NAME__);
+  if ($value -eq '') { throw '找不到启动项的值' }
+  $dir = Join-Path $env:APPDATA 'sweep-desktop';
+  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+  [pscustomobject]@{ origin='registry'; hive=__HIVE__; name=__NAME__; scope=__SCOPE__; value=$value; disabled_at=(Get-Date).ToString('o') } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $dir __BACKUP__) -Encoding UTF8;
+  Remove-ItemProperty -LiteralPath __HIVE__ -Name __NAME__ -ErrorAction Stop;
+  'OK'
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
+                        .replace("__HIVE__", &ps_quote(hive))
+                        .replace("__NAME__", &ps_quote(name))
+                        .replace("__SCOPE__", &ps_quote(scope))
+                        .replace("__BACKUP__", &ps_quote(&backup_name));
+                    startup_script_result(run_powershell(&script, 30_000).await)
+                }
+                "folder" if !path.is_empty() => {
+                    let backup_name = startup_backup_name(&format!("folder|{path}"));
+                    let script = r#"$ErrorActionPreference='Stop';
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);
+$path = __PATH__;
+try {
+  if (-not $admin -and __SCOPE__ -eq 'system') { throw 'NEED_ADMIN' }
+  if (-not (Test-Path -LiteralPath $path)) { throw '启动项文件不存在' }
+  $dir = Join-Path $env:APPDATA 'sweep-desktop';
+  $filesDir = Join-Path $dir 'startup-files';
+  if (-not (Test-Path $filesDir)) { New-Item -ItemType Directory -Path $filesDir | Out-Null }
+  $leaf = Split-Path -Leaf $path;
+  $stored = Join-Path $filesDir (__BACKUP__ + '-' + $leaf);
+  Move-Item -LiteralPath $path -Destination $stored -Force;
+  try {
+    [pscustomobject]@{ origin='folder'; name=__NAME__; scope=__SCOPE__; path=$path; stored=$stored; disabled_at=(Get-Date).ToString('o') } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $dir __BACKUP__) -Encoding UTF8;
+  } catch {
+    Move-Item -LiteralPath $stored -Destination $path -Force;
+    throw
+  }
+  'OK'
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
+                        .replace("__PATH__", &ps_quote(path))
+                        .replace("__NAME__", &ps_quote(name))
+                        .replace("__SCOPE__", &ps_quote(scope))
+                        .replace("__BACKUP__", &ps_quote(&backup_name));
+                    startup_script_result(run_powershell(&script, 30_000).await)
+                }
+                "disabled" => RunResult::ok(),
+                _ => RunResult::error("启动项位置无效，请刷新后重试"),
+            };
         }
-        let safe_name = name
-            .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-            .collect::<String>();
-        let script = if enabled {
-            format!(
-                r#"$ErrorActionPreference='Stop';
-$path = {};
-$backup = Join-Path (Join-Path $env:APPDATA 'sweep-desktop') 'startup-{}.json';
-if (Test-Path $backup) {{
-  $value = (Get-Content $backup -Raw | ConvertFrom-Json).value;
-  Set-ItemProperty -Path $path -Name {} -Value $value
-}} elseif (-not (Get-ItemProperty -Path $path -Name {} -ErrorAction SilentlyContinue)) {{
-  throw '找不到备份的启动项'
-}}"#,
-                ps_quote(hive),
-                safe_name,
-                ps_quote(name),
-                ps_quote(name)
-            )
-        } else {
-            format!(
-                r#"$ErrorActionPreference='Stop';
-$path = {};
-$key = Get-Item $path;
-$value = [string]$key.GetValue({});
-$dir = Join-Path $env:APPDATA 'sweep-desktop';
-if (-not (Test-Path $dir)) {{ New-Item -ItemType Directory -Path $dir | Out-Null }}
-[pscustomobject]@{{ value=$value; hive={}; name={} }} | ConvertTo-Json -Compress | Set-Content -Path (Join-Path $dir 'startup-{}.json') -Encoding UTF8;
-Remove-ItemProperty -Path $path -Name {} -ErrorAction Stop"#,
-                ps_quote(hive),
-                ps_quote(name),
-                ps_quote(hive),
-                ps_quote(name),
-                safe_name,
-                ps_quote(name)
-            )
-        };
-        return match run_powershell(&script, 30_000).await {
-            Ok(_) => RunResult::ok(),
-            Err(error) => RunResult::error(error),
+
+        if source != "disabled" {
+            // It is already enabled; keep the toggle idempotent.
+            return RunResult::ok();
+        }
+
+        return match origin {
+            "folder" => {
+                let script = r#"$ErrorActionPreference='Stop';
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);
+try {
+  $file = __BACKUP__;
+  $dir = Join-Path $env:APPDATA 'sweep-desktop';
+  if ([string]::IsNullOrEmpty($file)) {
+    $found = Get-ChildItem $dir -Filter 'startup-*.json' -File -ErrorAction SilentlyContinue | Where-Object { try { $j = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction Stop | ConvertFrom-Json; (([string]$j.path) -eq __PATH__) } catch { $false } } | Select-Object -First 1;
+    if (-not $found) { throw '找不到启动项备份' }
+    $file = $found.Name
+  }
+  $backupPath = Join-Path $dir $file;
+  $b = Get-Content -LiteralPath $backupPath -Raw -ErrorAction Stop | ConvertFrom-Json;
+  if (-not $admin -and ([string]$b.scope) -eq 'system') { throw 'NEED_ADMIN' }
+  $dest = [string]$b.path;
+  if ([string]::IsNullOrEmpty($dest)) { throw '备份缺少原始位置' }
+  $stored = [string]$b.stored;
+  if ([string]::IsNullOrEmpty($stored) -or -not (Test-Path -LiteralPath $stored)) { throw '备份文件缺失' }
+  $destDir = Split-Path -Parent $dest;
+  if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir | Out-Null }
+  if (Test-Path -LiteralPath $dest) { throw '目标位置已有同名文件' }
+  Move-Item -LiteralPath $stored -Destination $dest;
+  Remove-Item -LiteralPath $backupPath -Force;
+  'OK'
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
+                    .replace("__PATH__", &ps_quote(path))
+                    .replace("__BACKUP__", &ps_quote(backup));
+                startup_script_result(run_powershell(&script, 30_000).await)
+            }
+            _ => {
+                let script = r#"$ErrorActionPreference='Stop';
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);
+try {
+  $file = __BACKUP__;
+  $dir = Join-Path $env:APPDATA 'sweep-desktop';
+  if ([string]::IsNullOrEmpty($file)) {
+    $found = Get-ChildItem $dir -Filter 'startup-*.json' -File -ErrorAction SilentlyContinue | Where-Object { try { $j = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction Stop | ConvertFrom-Json; (([string]$j.hive) -eq __HIVE__) -and (([string]$j.name) -eq __NAME__) } catch { $false } } | Select-Object -First 1;
+    if (-not $found) { throw '找不到启动项备份' }
+    $file = $found.Name
+  }
+  $backupPath = Join-Path $dir $file;
+  $b = Get-Content -LiteralPath $backupPath -Raw -ErrorAction Stop | ConvertFrom-Json;
+  if (-not $admin -and ([string]$b.hive) -like 'HKLM*') { throw 'NEED_ADMIN' }
+  if (-not (Test-Path -LiteralPath ([string]$b.hive))) { throw '注册表位置不存在' }
+  $existing = Get-ItemProperty -LiteralPath ([string]$b.hive) -Name ([string]$b.name) -ErrorAction SilentlyContinue;
+  if ($null -ne $existing) { throw '同名启动项已存在' }
+  Set-ItemProperty -LiteralPath ([string]$b.hive) -Name ([string]$b.name) -Value ([string]$b.value);
+  Remove-Item -LiteralPath $backupPath -Force;
+  'OK'
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
+                    .replace("__HIVE__", &ps_quote(hive))
+                    .replace("__NAME__", &ps_quote(name))
+                    .replace("__BACKUP__", &ps_quote(backup));
+                startup_script_result(run_powershell(&script, 30_000).await)
+            }
         };
     }
 
@@ -1357,7 +1724,8 @@ Remove-ItemProperty -Path $path -Name {} -ErrorAction Stop"#,
             let target = format!("{domain}/{label}");
             let _ = run_program("launchctl", &["enable", &target], 10_000).await;
             if !path.is_empty() {
-                if let Err(error) = run_program("launchctl", &["bootstrap", &domain, path], 15_000).await
+                if let Err(error) =
+                    run_program("launchctl", &["bootstrap", &domain, path], 15_000).await
                 {
                     return RunResult::error(error);
                 }
@@ -1423,26 +1791,22 @@ $gpu = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 
             .ok()
             .and_then(|value| value.trim().parse::<f64>().ok())
             .map(|value| (value / 1_000_000_000.0 * 100.0).round() / 100.0);
-        let gpu_name = run_program(
-            "system_profiler",
-            &["SPDisplaysDataType", "-json"],
-            20_000,
-        )
-        .await
-        .ok()
-        .and_then(|output| serde_json::from_str::<Value>(&output).ok())
-        .and_then(|value| {
-            value
-                .get("SPDisplaysDataType")
-                .and_then(Value::as_array)
-                .and_then(|items| items.first())
-                .and_then(|item| {
-                    item.get("sppci_model")
-                        .or_else(|| item.get("_name"))
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                })
-        });
+        let gpu_name = run_program("system_profiler", &["SPDisplaysDataType", "-json"], 20_000)
+            .await
+            .ok()
+            .and_then(|output| serde_json::from_str::<Value>(&output).ok())
+            .and_then(|value| {
+                value
+                    .get("SPDisplaysDataType")
+                    .and_then(Value::as_array)
+                    .and_then(|items| items.first())
+                    .and_then(|item| {
+                        item.get("sppci_model")
+                            .or_else(|| item.get("_name"))
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+            });
         let value = HardwareExtra {
             cpu_name,
             cpu_clock_ghz: cpu_clock,
@@ -1538,23 +1902,20 @@ ConvertTo-Json -InputObject @($out) -Compress"#,
         {
             for item in &missing {
                 let key = item.name.to_lowercase();
-                let icon = match run_program(
-                    "ps",
-                    &["-p", &item.pid.to_string(), "-o", "comm="],
-                    5_000,
-                )
-                .await
-                {
-                    Ok(path) => {
-                        let path = path.trim().to_string();
-                        if path.is_empty() {
-                            None
-                        } else {
-                            extract_icon_macos(Path::new(&path)).await
+                let icon =
+                    match run_program("ps", &["-p", &item.pid.to_string(), "-o", "comm="], 5_000)
+                        .await
+                    {
+                        Ok(path) => {
+                            let path = path.trim().to_string();
+                            if path.is_empty() {
+                                None
+                            } else {
+                                extract_icon_macos(Path::new(&path)).await
+                            }
                         }
-                    }
-                    Err(_) => None,
-                };
+                        Err(_) => None,
+                    };
                 if let Ok(mut cache) = PROCESS_ICON_CACHE.lock() {
                     cache.insert(key, icon);
                 }
@@ -1581,7 +1942,9 @@ pub async fn analyze_disk(cli: &CliPaths, target: Option<&str>) -> Result<Value,
         .map_err(|_| "磁盘分析超时".to_string())?
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
-        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr)).trim().to_string();
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr))
+            .trim()
+            .to_string();
         return Err(if stderr.is_empty() {
             "磁盘分析失败".to_string()
         } else {
@@ -1595,7 +1958,8 @@ pub async fn analyze_disk(cli: &CliPaths, target: Option<&str>) -> Result<Value,
 pub async fn kill_process(pid: u32) -> RunResult {
     #[cfg(windows)]
     {
-        return match run_program("taskkill", &["/PID", &pid.to_string(), "/T", "/F"], 10_000).await {
+        return match run_program("taskkill", &["/PID", &pid.to_string(), "/T", "/F"], 10_000).await
+        {
             Ok(_) => RunResult::ok(),
             Err(error) => RunResult::error(error),
         };
@@ -1617,19 +1981,23 @@ pub async fn kill_process(pid: u32) -> RunResult {
     RunResult::error("unsupported platform")
 }
 
-pub async fn trash_paths(paths: Vec<String>) -> Vec<TrashResult> {
+pub async fn trash_paths(targets: Vec<String>) -> Vec<TrashResult> {
     let mut results = Vec::new();
-    for path in paths {
-        if !is_safe_path(&path) {
+    for path in targets {
+        if let Err(reason) = is_trashable_path(&path) {
             results.push(TrashResult {
                 path,
                 ok: false,
-                error: Some("受保护的路径，已跳过".into()),
+                error: Some(reason),
             });
             continue;
         }
         match trash::delete(&path) {
-            Ok(()) => results.push(TrashResult { path, ok: true, error: None }),
+            Ok(()) => results.push(TrashResult {
+                path,
+                ok: true,
+                error: None,
+            }),
             Err(error) => results.push(TrashResult {
                 path,
                 ok: false,
@@ -1640,64 +2008,23 @@ pub async fn trash_paths(paths: Vec<String>) -> Vec<TrashResult> {
     results
 }
 
-pub fn is_safe_path(target: &str) -> bool {
-    let path = Path::new(target);
-    if target.trim().is_empty() || !path.exists() {
-        return false;
-    }
-    let canonical = match path.canonicalize() {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-
-    #[cfg(windows)]
-    {
-        let normalized = canonical.to_string_lossy().to_lowercase();
-        if normalized.trim_end_matches('\\').ends_with(':') {
-            return false;
-        }
-        if let Some(home) = dirs::home_dir() {
-            let home = home.to_string_lossy().to_lowercase();
-            if normalized.trim_end_matches('\\') == home.trim_end_matches('\\') {
-                return false;
-            }
-        }
-        if normalized.starts_with("c:\\windows")
-            || normalized.starts_with("c:\\program files")
-            || normalized.starts_with("c:\\programdata")
-        {
-            return false;
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let normalized = canonical.to_string_lossy();
-        if normalized == "/" {
-            return false;
-        }
-        for protected in ["/System", "/Library", "/usr", "/bin", "/sbin", "/private", "/Applications"] {
-            if normalized == protected {
-                return false;
-            }
-        }
-        if let Some(home) = dirs::home_dir() {
-            if normalized == home.to_string_lossy() {
-                return false;
-            }
-        }
-    }
-
-    true
+pub fn is_viewable_path(target: &str) -> bool {
+    paths::is_viewable_path(target)
 }
 
-pub fn preview_error(message: impl Into<String>) -> CleanPreview {
+pub fn is_trashable_path(target: &str) -> Result<(), String> {
+    paths::is_trashable_path(target)
+}
+
+pub fn preview_error(message: impl Into<String>, run_id: u64) -> CleanPreview {
     CleanPreview {
+        run_id,
         sections: Vec::new(),
         total_bytes: 0,
         item_count: 0,
         free_bytes: None,
         partial: false,
+        permission_limited: false,
         done: true,
         error: Some(message.into()),
     }
@@ -1707,18 +2034,29 @@ pub async fn run_clean_stream<F>(
     cli: &CliPaths,
     mut on_output: F,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
-) -> Result<u64, String>
+) -> crate::task::TaskOutcome
 where
     F: FnMut(OutputEvent),
 {
     let before = home_free_bytes();
-    let mut child = spawn_mole(cli, &["clean"], false).map_err(|error| error.to_string())?;
-    let stdout = child.stdout.take().ok_or_else(|| "无法读取清理输出".to_string())?;
-    let stderr = child.stderr.take().ok_or_else(|| "无法读取清理输出".to_string())?;
+    let mut child = match spawn_mole(cli, &["clean"], false) {
+        Ok(child) => child,
+        Err(error) => return crate::task::TaskOutcome::failed(error.to_string(), None, Vec::new()),
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return crate::task::TaskOutcome::failed("无法读取清理输出", None, Vec::new());
+    };
+    let Some(stderr) = child.stderr.take() else {
+        return crate::task::TaskOutcome::failed("无法读取清理输出", None, Vec::new());
+    };
     let mut out_lines = BufReader::new(stdout).lines();
     let mut err_lines = BufReader::new(stderr).lines();
     let mut out_done = false;
     let mut err_done = false;
+    let mut tail = Vec::new();
+    let mut text = String::new();
+    let mut err_text = String::new();
+    let deadline = tokio::time::Instant::now() + crate::task::CLEAN_TIMEOUT;
 
     loop {
         if out_done && err_done {
@@ -1726,14 +2064,22 @@ where
         }
         tokio::select! {
             _ = cancel.changed() => {
-                let _ = child.kill().await;
-                return Err("已停止清理".into());
+                crate::task::kill_child_tree(&mut child).await;
+                return crate::task::TaskOutcome::cancelled(tail);
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                crate::task::kill_child_tree(&mut child).await;
+                return crate::task::TaskOutcome::timed_out(crate::task::CLEAN_TIMEOUT, tail);
             }
             line = out_lines.next_line(), if !out_done => {
                 match line {
                     Ok(Some(line)) => {
                         for part in strip_ansi(&line).split('\r') {
-                            if !part.trim().is_empty() {
+                            let part = part.trim();
+                            if !part.is_empty() {
+                                text.push_str(part);
+                                text.push('\n');
+                                crate::task::push_tail(&mut tail, part);
                                 on_output(OutputEvent { stream: "out", line: part.to_string() });
                             }
                         }
@@ -1746,7 +2092,11 @@ where
                 match line {
                     Ok(Some(line)) => {
                         for part in strip_ansi(&line).split('\r') {
-                            if !part.trim().is_empty() {
+                            let part = part.trim();
+                            if !part.is_empty() {
+                                err_text.push_str(part);
+                                err_text.push('\n');
+                                crate::task::push_tail(&mut tail, part);
                                 on_output(OutputEvent { stream: "err", line: part.to_string() });
                             }
                         }
@@ -1758,33 +2108,70 @@ where
         }
     }
 
-    let status = child.wait().await.map_err(|error| error.to_string())?;
-    if !status.success() {
-        return Err(format!("Mole CLI exited with code {:?}", status.code()));
-    }
-    let after = home_free_bytes();
-    let freed = match (before, after) {
-        (Some(before), Some(after)) => after.saturating_sub(before),
-        _ => 0,
+    let mut hung = false;
+    let status = match timeout(Duration::from_secs(10), child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            hung = true;
+            crate::task::kill_child_tree(&mut child).await;
+            None
+        }
     };
-    Ok(freed)
+    let code = status.as_ref().and_then(|status| status.code());
+    let success = status.map(|status| status.success()).unwrap_or(false);
+    let (summary, summary_bytes) = crate::task::parse_clean_summary(&text);
+    let freed = summary_bytes.filter(|bytes| *bytes > 0).unwrap_or_else(|| {
+        match (before, home_free_bytes()) {
+            (Some(before), Some(after)) => after.saturating_sub(before),
+            _ => 0,
+        }
+    });
+    if !success {
+        let detail = err_text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let message = if hung {
+            "Mole CLI 在输出结束后仍未退出，已强制终止".to_string()
+        } else if detail.is_empty() {
+            format!("Mole CLI 退出码 {code:?}")
+        } else {
+            detail
+        };
+        return crate::task::TaskOutcome::failed(message, code, tail);
+    }
+    crate::task::TaskOutcome::completed(freed, summary, tail)
 }
 
 pub async fn run_optimize_stream<F>(
     cli: &CliPaths,
     mut on_output: F,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
-) -> Result<(), String>
+) -> crate::task::TaskOutcome
 where
     F: FnMut(OutputEvent),
 {
     #[cfg(windows)]
-    let mut child = spawn_mole(cli, &["optimize"], true).map_err(|error| error.to_string())?;
+    let mut child = match spawn_mole(cli, &["optimize"], true) {
+        Ok(child) => child,
+        Err(error) => return crate::task::TaskOutcome::failed(error.to_string(), None, Vec::new()),
+    };
     #[cfg(not(windows))]
-    let mut child = spawn_mole(cli, &["optimize"], false).map_err(|error| error.to_string())?;
+    let mut child = match spawn_mole(cli, &["optimize"], false) {
+        Ok(child) => child,
+        Err(error) => return crate::task::TaskOutcome::failed(error.to_string(), None, Vec::new()),
+    };
 
-    let stdout = child.stdout.take().ok_or_else(|| "无法读取优化输出".to_string())?;
-    let stderr = child.stderr.take().ok_or_else(|| "无法读取优化输出".to_string())?;
+    let Some(stdout) = child.stdout.take() else {
+        return crate::task::TaskOutcome::failed("无法读取优化输出", None, Vec::new());
+    };
+    let Some(stderr) = child.stderr.take() else {
+        return crate::task::TaskOutcome::failed("无法读取优化输出", None, Vec::new());
+    };
     let mut out_lines = BufReader::new(stdout).lines();
     let mut err_lines = BufReader::new(stderr).lines();
     #[cfg(windows)]
@@ -1792,6 +2179,9 @@ where
     let mut answered_sfc = false;
     let mut out_done = false;
     let mut err_done = false;
+    let mut tail = Vec::new();
+    let mut err_text = String::new();
+    let deadline = tokio::time::Instant::now() + crate::task::OPTIMIZE_TIMEOUT;
 
     loop {
         if out_done && err_done {
@@ -1799,14 +2189,20 @@ where
         }
         tokio::select! {
             _ = cancel.changed() => {
-                let _ = child.kill().await;
-                return Err("已停止优化".into());
+                crate::task::kill_child_tree(&mut child).await;
+                return crate::task::TaskOutcome::cancelled(tail);
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                crate::task::kill_child_tree(&mut child).await;
+                return crate::task::TaskOutcome::timed_out(crate::task::OPTIMIZE_TIMEOUT, tail);
             }
             line = out_lines.next_line(), if !out_done => {
                 match line {
                     Ok(Some(line)) => {
                         let clean = strip_ansi(&line);
-                        if !clean.trim().is_empty() {
+                        let clean = clean.trim().to_string();
+                        if !clean.is_empty() {
+                            crate::task::push_tail(&mut tail, &clean);
                             on_output(OutputEvent { stream: "out", line: clean.clone() });
                         }
                         #[cfg(windows)]
@@ -1827,7 +2223,11 @@ where
                 match line {
                     Ok(Some(line)) => {
                         let clean = strip_ansi(&line);
-                        if !clean.trim().is_empty() {
+                        let clean = clean.trim().to_string();
+                        if !clean.is_empty() {
+                            err_text.push_str(&clean);
+                            err_text.push('\n');
+                            crate::task::push_tail(&mut tail, &clean);
                             on_output(OutputEvent { stream: "err", line: clean });
                         }
                     }
@@ -1838,11 +2238,36 @@ where
         }
     }
 
-    let status = child.wait().await.map_err(|error| error.to_string())?;
-    if status.success() {
-        Ok(())
+    let mut hung = false;
+    let status = match timeout(Duration::from_secs(10), child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            hung = true;
+            crate::task::kill_child_tree(&mut child).await;
+            None
+        }
+    };
+    let code = status.as_ref().and_then(|status| status.code());
+    let success = status.map(|status| status.success()).unwrap_or(false);
+    if success {
+        crate::task::TaskOutcome::completed(0, None, tail)
     } else {
-        Err(format!("Mole CLI exited with code {:?}", status.code()))
+        let detail = err_text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let message = if hung {
+            "Mole CLI 在输出结束后仍未退出，已强制终止".to_string()
+        } else if detail.is_empty() {
+            format!("Mole CLI 退出码 {code:?}")
+        } else {
+            detail
+        };
+        crate::task::TaskOutcome::failed(message, code, tail)
     }
 }
 
@@ -1850,6 +2275,7 @@ pub async fn run_clean_preview<F>(
     cli: &CliPaths,
     mut on_update: F,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
+    run_id: u64,
 ) -> CleanPreview
 where
     F: FnMut(CleanPreview),
@@ -1857,16 +2283,20 @@ where
     let mut child = match spawn_mole(cli, &["clean", "--dry-run"], false) {
         Ok(child) => child,
         Err(error) => {
-            let preview = preview_error(error.to_string());
+            let preview = preview_error(error.to_string(), run_id);
             on_update(preview.clone());
             return preview;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        return preview_error("无法读取预览输出");
+        let preview = preview_error("无法读取预览输出", run_id);
+        on_update(preview.clone());
+        return preview;
     };
     let Some(stderr) = child.stderr.take() else {
-        return preview_error("无法读取预览输出");
+        let preview = preview_error("无法读取预览输出", run_id);
+        on_update(preview.clone());
+        return preview;
     };
     let mut out_lines = BufReader::new(stdout).lines();
     let mut err_lines = BufReader::new(stderr).lines();
@@ -1875,6 +2305,7 @@ where
     let mut last_emit = std::time::Instant::now();
     let mut out_done = false;
     let mut err_done = false;
+    let deadline = tokio::time::Instant::now() + crate::task::PREVIEW_TIMEOUT;
 
     loop {
         if out_done && err_done {
@@ -1882,8 +2313,19 @@ where
         }
         tokio::select! {
             _ = cancel.changed() => {
-                let _ = child.kill().await;
-                let preview = parse_clean_preview(&buffer, true, Some("已取消预览".into()));
+                crate::task::kill_child_tree(&mut child).await;
+                let preview = parse_clean_preview(&buffer, true, Some("已取消预览".into()), run_id);
+                on_update(preview.clone());
+                return preview;
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                crate::task::kill_child_tree(&mut child).await;
+                let preview = parse_clean_preview(
+                    &buffer,
+                    true,
+                    Some("扫描超过 10 分钟仍未完成，已停止".into()),
+                    run_id,
+                );
                 on_update(preview.clone());
                 return preview;
             }
@@ -1894,7 +2336,7 @@ where
                         buffer.push('\n');
                         if last_emit.elapsed() >= Duration::from_millis(400) {
                             last_emit = std::time::Instant::now();
-                            on_update(parse_clean_preview(&buffer, false, None));
+                            on_update(parse_clean_preview(&buffer, false, None, run_id));
                         }
                     }
                     Ok(None) => out_done = true,
@@ -1914,7 +2356,14 @@ where
         }
     }
 
-    let status = child.wait().await.ok();
+    let status = match timeout(Duration::from_secs(10), child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            crate::task::kill_child_tree(&mut child).await;
+            None
+        }
+    };
     let failed = status.map(|status| !status.success()).unwrap_or(true);
     let error = if failed {
         let message = stderr_buffer.trim();
@@ -1926,7 +2375,7 @@ where
     } else {
         None
     };
-    let preview = parse_clean_preview(&buffer, true, error);
+    let preview = parse_clean_preview(&buffer, true, error, run_id);
     on_update(preview.clone());
     preview
 }
@@ -1970,4 +2419,183 @@ pub async fn gpu_sample() -> Option<crate::types::GpuSample> {
 
 pub fn status_stream(cli: &CliPaths) -> std::io::Result<Child> {
     spawn_status(cli)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn fake_cli(name: &str, body: &str) -> (PathBuf, CliPaths) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("sweep-cli-{name}-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("fake cli dir");
+        let script = dir.join("mole.ps1");
+        std::fs::write(&script, body).expect("fake cli script");
+        let cli = CliPaths {
+            root: dir.clone(),
+            mole_script: script,
+            status_bin: dir.join("status.exe"),
+            analyze_bin: dir.join("analyze.exe"),
+            version: None,
+        };
+        (dir, cli)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_kills_a_hung_clean_cli() {
+        let (dir, cli) = fake_cli(
+            "cancel",
+            "Write-Output 'Removed: 1.0MB | Items: 2'\nStart-Sleep -Seconds 60\n",
+        );
+        let (sender, mut receiver) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move { run_clean_stream(&cli, |_| {}, &mut receiver).await });
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let _ = sender.send(true);
+        let outcome = timeout(Duration::from_secs(10), task)
+            .await
+            .expect("cancel should finish promptly")
+            .expect("clean task join");
+        assert_eq!(outcome.status, crate::task::TaskStatus::Cancelled);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "writes to a disposable HKCU key; run manually with --ignored"]
+    async fn startup_disable_enable_round_trip() {
+        use serde_json::json;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let key_path = format!("HKCU:\\Software\\SweepStartupTest{stamp}");
+        let script = format!(
+            "$ErrorActionPreference='Stop'; New-Item -Path {} -Force | Out-Null; Set-ItemProperty -Path {} -Name 'SweepEntry' -Value 'C:\\Windows\\notepad.exe'",
+            ps_quote(&key_path),
+            ps_quote(&key_path)
+        );
+        run_powershell(&script, 30_000).await.expect("seed key");
+
+        let backup_dir = std::env::temp_dir().join(format!("sweep-startup-{stamp}"));
+        std::fs::create_dir_all(&backup_dir).expect("backup dir");
+        let previous_appdata = std::env::var("APPDATA").ok();
+        std::env::set_var("APPDATA", &backup_dir);
+
+        let item = json!({
+            "name": "SweepEntry",
+            "source": "registry",
+            "origin": "registry",
+            "hive": key_path,
+            "scope": "user",
+        });
+        let disable = set_startup_enabled(&item, false).await;
+        assert!(disable.ok, "disable failed: {:?}", disable.message);
+
+        let disabled = json!({
+            "name": "SweepEntry",
+            "source": "disabled",
+            "origin": "registry",
+            "hive": key_path,
+            "scope": "user",
+        });
+        let enable = set_startup_enabled(&disabled, true).await;
+        assert!(enable.ok, "enable failed: {:?}", enable.message);
+
+        let check = format!(
+            "(Get-ItemProperty -Path {} -Name 'SweepEntry' -ErrorAction Stop).SweepEntry",
+            ps_quote(&key_path)
+        );
+        let value = run_powershell(&check, 30_000).await.expect("read value");
+        assert!(value.contains("notepad.exe"), "unexpected value: {value}");
+
+        let cleanup = format!(
+            "Remove-Item -Path {} -Recurse -Force -ErrorAction SilentlyContinue",
+            ps_quote(&key_path)
+        );
+        let _ = run_powershell(&cleanup, 30_000).await;
+        if let Some(value) = previous_appdata {
+            std::env::set_var("APPDATA", value);
+        } else {
+            std::env::remove_var("APPDATA");
+        }
+        let _ = std::fs::remove_dir_all(backup_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "moves a disposable shortcut; run manually with --ignored"]
+    async fn startup_folder_disable_enable_round_trip() {
+        use serde_json::json;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let startup = std::env::temp_dir().join(format!("sweep-startup-folder-{stamp}"));
+        std::fs::create_dir_all(&startup).expect("startup dir");
+        let shortcut = startup.join("SweepTest.lnk");
+        std::fs::write(&shortcut, b"fake shortcut").expect("shortcut");
+
+        let backup_dir = std::env::temp_dir().join(format!("sweep-startup-backup-{stamp}"));
+        std::fs::create_dir_all(&backup_dir).expect("backup dir");
+        let previous_appdata = std::env::var("APPDATA").ok();
+        std::env::set_var("APPDATA", &backup_dir);
+
+        let item = json!({
+            "name": "SweepTest",
+            "source": "folder",
+            "origin": "folder",
+            "scope": "user",
+            "path": shortcut.to_string_lossy(),
+        });
+        let disable = set_startup_enabled(&item, false).await;
+        assert!(disable.ok, "disable failed: {:?}", disable.message);
+        assert!(!shortcut.exists(), "shortcut should have been moved away");
+
+        let disabled = json!({
+            "name": "SweepTest",
+            "source": "disabled",
+            "origin": "folder",
+            "scope": "user",
+            "path": shortcut.to_string_lossy(),
+        });
+        let enable = set_startup_enabled(&disabled, true).await;
+        assert!(enable.ok, "enable failed: {:?}", enable.message);
+        assert_eq!(
+            std::fs::read(&shortcut).unwrap_or_default(),
+            b"fake shortcut",
+            "shortcut content should be restored"
+        );
+
+        if let Some(value) = previous_appdata {
+            std::env::set_var("APPDATA", value);
+        } else {
+            std::env::remove_var("APPDATA");
+        }
+        let _ = std::fs::remove_dir_all(startup);
+        let _ = std::fs::remove_dir_all(backup_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_uses_cli_summary_for_freed_bytes() {
+        let (dir, cli) = fake_cli(
+            "summary",
+            "Write-Output 'Removed: 2.0MB | Items: 3'\nexit 0\n",
+        );
+        let (_sender, mut receiver) = tokio::sync::watch::channel(false);
+        let outcome = timeout(
+            Duration::from_secs(20),
+            run_clean_stream(&cli, |_| {}, &mut receiver),
+        )
+        .await
+        .expect("clean should finish");
+        assert_eq!(outcome.status, crate::task::TaskStatus::Completed);
+        assert_eq!(outcome.freed_bytes, 2 * 1024 * 1024);
+        assert!(outcome
+            .summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("Removed: 2.0MB"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

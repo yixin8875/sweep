@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { TabKey } from '@shared/types'
+import { Modal } from './components/Modal'
 import { Titlebar } from './components/Titlebar'
 import { Nav } from './components/Nav'
 import { Toaster } from './lib/toast'
@@ -11,9 +12,28 @@ import { StatusScreen } from './screens/StatusScreen'
 
 const TABS: TabKey[] = ['clean', 'software', 'optimize', 'analyze', 'status']
 
+const TASK_LABELS: Record<string, string> = {
+  clean: '清理',
+  optimize: '优化',
+  preview: '扫描'
+}
+
 export default function App(): JSX.Element {
   const [tab, setTab] = useState<TabKey>('clean')
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set(['clean']))
+  const [quitKind, setQuitKind] = useState<string | null>(null)
+
+  useEffect(() => {
+    return window.sweep.app.onQuitRequested((kind) => setQuitKind(kind))
+  }, [])
+
+  const quitNow = async (): Promise<void> => {
+    try {
+      await window.sweep.app.quit()
+    } catch {
+      setQuitKind(null)
+    }
+  }
 
   const select = useCallback((next: TabKey) => {
     setTab(next)
@@ -59,6 +79,30 @@ export default function App(): JSX.Element {
           {visited.has('status') && <StatusScreen active={tab === 'status'} />}
         </section>
       </main>
+      {quitKind ? (
+        <Modal
+          title="任务正在进行"
+          desc={`${TASK_LABELS[quitKind] ?? '后台'}任务尚未结束。现在退出会强制停止它，已经完成的操作不会回滚。`}
+          onClose={() => setQuitKind(null)}
+          footer={
+            <>
+              <span className="sheet-note">建议等待任务完成后再退出</span>
+              <div className="sheet-actions">
+                <button className="btn-quiet" onClick={() => setQuitKind(null)}>
+                  继续等待
+                </button>
+                <button className="btn-primary" onClick={() => void quitNow()}>
+                  停止并退出
+                </button>
+              </div>
+            </>
+          }
+        >
+          <div className="sheet-desc">
+            退出时会先取消正在运行的 Mole CLI 及其子进程，再关闭 Sweep。
+          </div>
+        </Modal>
+      ) : null}
       <Toaster />
     </div>
   )

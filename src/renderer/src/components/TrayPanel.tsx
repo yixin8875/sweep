@@ -42,9 +42,15 @@ export function TrayPanel(): JSX.Element {
       setGpuUsage(sample.usage)
       setGpuHistory((history) => [...history.slice(-47), sample.usage ?? 0])
     })
+    const offStats = window.sweep.tray.onStats(setStats)
+    const offShown = window.sweep.tray.onShown(() => {
+      void window.sweep.tray.stats().then(setStats).catch(() => undefined)
+    })
     return () => {
       offSnapshot()
       offGpu()
+      offStats()
+      offShown()
     }
   }, [])
 

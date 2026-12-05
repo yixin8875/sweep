@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { SweepApi } from '@shared/api'
-import type { CleanPreview, OutputEvent, StatusSnapshot } from '@shared/types'
+import type { AppStats, CleanPreview, OutputEvent, StatusSnapshot, TaskResult, TaskState } from '@shared/types'
 
 type Unlisten = () => void
 
@@ -40,17 +40,20 @@ const api: SweepApi = {
     version: () => invoke<string>('app_version'),
     hide: () => {
       void invoke('app_hide')
+    },
+    onQuitRequested: (cb) =>
+      listenEvent<{ kind?: string }>('app:quit-requested', (payload) => cb(payload.kind ?? 'task')),
+    quit: async () => {
+      await invoke('app_quit')
     }
   },
   clean: {
-    startPreview: async () => {
-      await invoke('clean_preview_start')
-    },
+    startPreview: () => invoke<number>('clean_preview_start'),
     cancelPreview: async () => {
       await invoke('clean_preview_cancel')
     },
     onPreview: (cb) => listenEvent<CleanPreview>('clean:preview', cb),
-    run: () => invoke<{ ok: boolean; freedBytes: number; code: number | null }>('clean_run'),
+    run: () => invoke<TaskResult>('clean_run'),
     cancel: async () => {
       await invoke('clean_cancel')
     },
@@ -68,11 +71,14 @@ const api: SweepApi = {
     toggleStartup: (item, enabled) => invoke('software_toggle_startup', { item, enabled })
   },
   optimize: {
-    run: () => invoke<{ ok: boolean; code: number | null }>('optimize_run'),
+    run: () => invoke<TaskResult>('optimize_run'),
     cancel: async () => {
       await invoke('optimize_cancel')
     },
     onOutput: (cb) => listenEvent<OutputEvent>('optimize:output', cb)
+  },
+  task: {
+    onState: (cb) => listenEvent<TaskState>('task:state', cb)
   },
   analyze: {
     scan: (path) => invoke('analyze_scan', { target: path ?? null }),
@@ -109,6 +115,8 @@ const api: SweepApi = {
       void invoke('tray_hide')
     },
     stats: () => invoke('tray_stats'),
+    onStats: (cb) => listenEvent<AppStats>('stats:updated', cb),
+    onShown: (cb) => listenEvent<void>('tray:shown', () => cb()),
     setKeepAwake: (on) => invoke<boolean>('tray_set_keep_awake', { on }),
     keepAwake: () => invoke<boolean>('tray_keep_awake'),
     startCleanScreen: async () => {

@@ -10,12 +10,41 @@ use tokio::{
 use crate::{
     cli,
     state::{self, AppState},
+    task::{self, TaskKind, TaskStatus},
     tray,
     types::{
-        AppStats, CliInfo, DiskUsage, HardwareExtra, OutputEvent, ProcessRef, RunResult, TrashResult,
-        UninstallApp, UpdateItem,
+        AppStats, CliInfo, DiskUsage, HardwareExtra, OutputEvent, ProcessRef, RunResult,
+        TaskResult, TrashResult, UninstallApp, UpdatesPayload,
     },
 };
+
+fn emit_task(app: &AppHandle, kind: TaskKind, status: TaskStatus, error: Option<&str>) {
+    let _ = app.emit(
+        "task:state",
+        json!({ "kind": kind, "status": status, "error": error }),
+    );
+}
+
+fn task_result(outcome: task::TaskOutcome) -> TaskResult {
+    TaskResult {
+        ok: outcome.is_ok(),
+        status: outcome.status.as_str().to_string(),
+        exit_code: outcome.exit_code,
+        freed_bytes: outcome.freed_bytes,
+        summary: outcome.summary,
+        error: outcome.error,
+        output_tail: outcome.output_tail,
+    }
+}
+
+fn preview_status(error: Option<&str>) -> TaskStatus {
+    match error {
+        None => TaskStatus::Completed,
+        Some(message) if message.contains("已取消") => TaskStatus::Cancelled,
+        Some(message) if message.contains("超过 10 分钟") => TaskStatus::Timeout,
+        Some(_) => TaskStatus::Failed,
+    }
+}
 
 fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     app.get_webview_window("main")
@@ -24,7 +53,9 @@ fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
 
 #[tauri::command]
 pub fn window_minimize(app: AppHandle) -> Result<(), String> {
-    main_window(&app)?.minimize().map_err(|error| error.to_string())
+    main_window(&app)?
+        .minimize()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -55,17 +86,13 @@ pub fn window_is_maximized(app: AppHandle) -> bool {
 
 #[tauri::command]
 pub fn app_cli_info(state: State<'_, AppState>) -> CliInfo {
-    state
-        .cli
-        .as_ref()
-        .map(|cli| cli.info())
-        .unwrap_or(CliInfo {
-            root: None,
-            mole_script: None,
-            status_bin: None,
-            analyze_bin: None,
-            version: None,
-        })
+    state.cli.as_ref().map(|cli| cli.info()).unwrap_or(CliInfo {
+        root: None,
+        mole_script: None,
+        status_bin: None,
+        analyze_bin: None,
+        version: None,
+    })
 }
 
 #[tauri::command]
@@ -90,21 +117,53 @@ pub fn app_hide(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn clean_preview_start(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn app_quit(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.set_quitting();
+    state::cancel_slot(&state.clean_preview_cancel);
+    state::cancel_slot(&state.clean_cancel);
+    state::cancel_slot(&state.optimize_cancel);
+    state::cancel_slot(&state.status_cancel);
+    state::cancel_slot(&state.gpu_cancel);
+    // Give the runners a moment to kill their process trees before exiting.
+    for _ in 0..30 {
+        if state.tasks.active().is_none() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clean_preview_start(app: AppHandle, state: State<'_, AppState>) -> Result<u64, String> {
     let cli = state.cli()?.clone();
+    let tasks = state.tasks.clone();
+    let guard = tasks.begin(TaskKind::Preview)?;
+    let run_id = state.next_preview_id();
     let mut cancel = state::start_cancel(&state.clean_preview_cancel);
+    emit_task(&app, TaskKind::Preview, TaskStatus::Running, None);
+    let preview_target = app.clone();
+    let state_target = app.clone();
     tauri::async_runtime::spawn(async move {
-        let emitter = app.clone();
-        let _ = cli::run_clean_preview(
+        let _guard = guard;
+        let preview = cli::run_clean_preview(
             &cli,
             move |preview| {
-                let _ = emitter.emit("clean:preview", &preview);
+                let _ = preview_target.emit("clean:preview", &preview);
             },
             &mut cancel,
+            run_id,
         )
         .await;
+        emit_task(
+            &state_target,
+            TaskKind::Preview,
+            preview_status(preview.error.as_deref()),
+            preview.error.as_deref(),
+        );
     });
-    Ok(())
+    Ok(run_id)
 }
 
 #[tauri::command]
@@ -113,11 +172,14 @@ pub fn clean_preview_cancel(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn clean_run(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn clean_run(app: AppHandle, state: State<'_, AppState>) -> Result<TaskResult, String> {
     let cli = state.cli()?.clone();
+    let tasks = state.tasks.clone();
+    let _guard = tasks.begin(TaskKind::Clean)?;
+    emit_task(&app, TaskKind::Clean, TaskStatus::Running, None);
     let mut cancel = state::start_cancel(&state.clean_cancel);
     let emitter = app.clone();
-    let result = cli::run_clean_stream(
+    let outcome = cli::run_clean_stream(
         &cli,
         move |event: OutputEvent| {
             let _ = emitter.emit("clean:output", &event);
@@ -126,19 +188,16 @@ pub async fn clean_run(app: AppHandle, state: State<'_, AppState>) -> Result<Val
     )
     .await;
     state::cancel_slot(&state.clean_cancel);
-
-    match result {
-        Ok(freed) => {
-            state.add_cleaned(&app, freed);
-            Ok(json!({ "ok": true, "freedBytes": freed, "code": 0 }))
-        }
-        Err(message) => Ok(json!({
-            "ok": false,
-            "freedBytes": 0,
-            "code": null,
-            "error": message
-        })),
+    if outcome.is_ok() {
+        state.add_cleaned(&app, outcome.freed_bytes);
     }
+    emit_task(
+        &app,
+        TaskKind::Clean,
+        outcome.status,
+        outcome.error.as_deref(),
+    );
+    Ok(task_result(outcome))
 }
 
 #[tauri::command]
@@ -154,6 +213,8 @@ pub async fn software_list(
 ) -> Result<Vec<UninstallApp>, String> {
     let cli = state.cli()?.clone();
     let apps = cli::list_apps(&cli, force.unwrap_or(false)).await?;
+    // Uninstalls only count once the app is really gone from a refreshed list.
+    state.reconcile_uninstalls(&app, &apps);
     if let Ok(mut guard) = state.last_apps.lock() {
         *guard = apps.clone();
     }
@@ -167,7 +228,7 @@ pub async fn software_list(
 
 #[tauri::command]
 pub async fn software_uninstall(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<RunResult, String> {
@@ -180,13 +241,13 @@ pub async fn software_uninstall(
         .ok_or_else(|| "软件列表已更新，请刷新后重试".to_string())?;
     let result = cli::uninstall_app(&cli, &item).await;
     if result.ok {
-        state.add_uninstalled(&app);
+        state.mark_uninstall_pending(&item);
     }
     Ok(result)
 }
 
 #[tauri::command]
-pub async fn software_updates() -> Vec<UpdateItem> {
+pub async fn software_updates() -> UpdatesPayload {
     cli::list_updates().await
 }
 
@@ -201,11 +262,17 @@ pub async fn software_toggle_startup(item: Value, enabled: bool) -> RunResult {
 }
 
 #[tauri::command]
-pub async fn optimize_run(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn optimize_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TaskResult, String> {
     let cli = state.cli()?.clone();
+    let tasks = state.tasks.clone();
+    let _guard = tasks.begin(TaskKind::Optimize)?;
+    emit_task(&app, TaskKind::Optimize, TaskStatus::Running, None);
     let mut cancel = state::start_cancel(&state.optimize_cancel);
     let emitter = app.clone();
-    let result = cli::run_optimize_stream(
+    let outcome = cli::run_optimize_stream(
         &cli,
         move |event: OutputEvent| {
             let _ = emitter.emit("optimize:output", &event);
@@ -214,14 +281,16 @@ pub async fn optimize_run(app: AppHandle, state: State<'_, AppState>) -> Result<
     )
     .await;
     state::cancel_slot(&state.optimize_cancel);
-
-    match result {
-        Ok(()) => {
-            state.add_optimized(&app);
-            Ok(json!({ "ok": true, "code": 0 }))
-        }
-        Err(message) => Ok(json!({ "ok": false, "code": null, "error": message })),
+    if outcome.is_ok() {
+        state.add_optimized(&app);
     }
+    emit_task(
+        &app,
+        TaskKind::Optimize,
+        outcome.status,
+        outcome.error.as_deref(),
+    );
+    Ok(task_result(outcome))
 }
 
 #[tauri::command]
@@ -252,8 +321,8 @@ pub async fn analyze_trash(paths: Vec<String>) -> Vec<TrashResult> {
 #[tauri::command]
 pub fn analyze_open(app: AppHandle, target: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    if !cli::is_safe_path(&target) {
-        return Err("受保护的路径，已跳过".into());
+    if !cli::is_viewable_path(&target) {
+        return Err("路径不存在或不可访问".into());
     }
     app.opener()
         .open_path(&target, None::<&str>)
@@ -263,8 +332,8 @@ pub fn analyze_open(app: AppHandle, target: String) -> Result<(), String> {
 #[tauri::command]
 pub fn analyze_reveal(app: AppHandle, target: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    if !cli::is_safe_path(&target) {
-        return Err("受保护的路径，已跳过".into());
+    if !cli::is_viewable_path(&target) {
+        return Err("路径不存在或不可访问".into());
     }
     app.opener()
         .reveal_item_in_dir(&target)

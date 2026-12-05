@@ -1,17 +1,17 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
     },
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use crate::{
-    cli,
+    cli, task,
     types::{AppStats, UninstallApp},
 };
 
@@ -47,11 +47,16 @@ pub struct AppState {
     pub cli: Option<cli::CliPaths>,
     pub stats: Mutex<AppStats>,
     pub last_apps: Mutex<Vec<UninstallApp>>,
+    /// Apps whose uninstaller was started but that are still present in the
+    /// list. They only count once a later refresh can no longer find them.
+    pending_uninstalls: Mutex<Vec<(String, String)>>,
     pub clean_preview_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub clean_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub optimize_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub status_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub gpu_cancel: Mutex<Option<watch::Sender<bool>>>,
+    pub tasks: Arc<task::TaskManager>,
+    preview_seq: AtomicU64,
     pub quitting: AtomicBool,
     pub keep_awake: Mutex<KeepAwake>,
 }
@@ -63,11 +68,14 @@ impl AppState {
             cli: cli::discover(app),
             stats: Mutex::new(stats),
             last_apps: Mutex::new(Vec::new()),
+            pending_uninstalls: Mutex::new(Vec::new()),
             clean_preview_cancel: Mutex::new(None),
             clean_cancel: Mutex::new(None),
             optimize_cancel: Mutex::new(None),
             status_cancel: Mutex::new(None),
             gpu_cancel: Mutex::new(None),
+            tasks: Arc::new(task::TaskManager::new()),
+            preview_seq: AtomicU64::new(0),
             quitting: AtomicBool::new(false),
             keep_awake: Mutex::new(KeepAwake::Off),
         }
@@ -78,6 +86,10 @@ impl AppState {
             "找不到 Mole CLI。请确认 resources/mole-cli 或 resources/mole-cli-macos 已随应用打包。"
                 .to_string()
         })
+    }
+
+    pub fn next_preview_id(&self) -> u64 {
+        self.preview_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     pub fn set_quitting(&self) {
@@ -113,23 +125,69 @@ impl AppState {
     }
 
     pub fn add_cleaned(&self, app: &AppHandle, bytes: u64) {
-        if let Ok(mut stats) = self.stats.lock() {
+        self.update_stats(app, |stats| {
             stats.cleaned_bytes = stats.cleaned_bytes.saturating_add(bytes);
-            save_stats(app, &stats);
-        }
+        });
     }
 
-    pub fn add_uninstalled(&self, app: &AppHandle) {
-        if let Ok(mut stats) = self.stats.lock() {
-            stats.uninstalled = stats.uninstalled.saturating_add(1);
-            save_stats(app, &stats);
-        }
+    pub fn add_uninstalled(&self, app: &AppHandle, count: u64) {
+        self.update_stats(app, |stats| {
+            stats.uninstalled = stats.uninstalled.saturating_add(count);
+        });
     }
 
     pub fn add_optimized(&self, app: &AppHandle) {
-        if let Ok(mut stats) = self.stats.lock() {
+        self.update_stats(app, |stats| {
             stats.optimized = stats.optimized.saturating_add(1);
-            save_stats(app, &stats);
+        });
+    }
+
+    /// Remember an app whose uninstaller was launched. The counter only moves
+    /// once `reconcile_uninstalls` can no longer find it in a fresh list, so
+    /// cancelling the vendor uninstaller does not inflate the total.
+    pub fn mark_uninstall_pending(&self, app: &UninstallApp) {
+        if let Ok(mut pending) = self.pending_uninstalls.lock() {
+            if !pending.iter().any(|(id, name)| {
+                (!app.id.is_empty() && id == &app.id) || name.eq_ignore_ascii_case(&app.name)
+            }) {
+                pending.push((app.id.clone(), app.name.clone()));
+            }
+        }
+    }
+
+    pub fn reconcile_uninstalls(&self, app: &AppHandle, apps: &[UninstallApp]) {
+        let removed = {
+            let Ok(mut pending) = self.pending_uninstalls.lock() else {
+                return;
+            };
+            let mut removed = 0u64;
+            pending.retain(|(id, name)| {
+                let still_present = apps.iter().any(|entry| {
+                    (!id.is_empty() && &entry.id == id) || entry.name.eq_ignore_ascii_case(name)
+                });
+                if !still_present {
+                    removed += 1;
+                }
+                still_present
+            });
+            removed
+        };
+        if removed > 0 {
+            self.add_uninstalled(app, removed);
+        }
+    }
+
+    fn update_stats(&self, app: &AppHandle, update: impl FnOnce(&mut AppStats)) {
+        let snapshot = match self.stats.lock() {
+            Ok(mut stats) => {
+                update(&mut stats);
+                save_stats(app, &stats);
+                Some(stats.clone())
+            }
+            Err(_) => None,
+        };
+        if let Some(stats) = snapshot {
+            let _ = app.emit("stats:updated", stats);
         }
     }
 }
@@ -198,7 +256,12 @@ fn stats_path(app: &AppHandle) -> PathBuf {
 /// rename does not reset the user's totals; the next save writes the new path.
 fn legacy_stats_path(app: &AppHandle) -> Option<PathBuf> {
     let current = app.path().app_data_dir().ok()?;
-    Some(current.parent()?.join("local.mole.pc.clone").join("state.json"))
+    Some(
+        current
+            .parent()?
+            .join("local.mole.pc.clone")
+            .join("state.json"),
+    )
 }
 
 fn load_stats(app: &AppHandle) -> AppStats {
@@ -218,7 +281,9 @@ fn save_stats(app: &AppHandle, stats: &AppStats) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let file = StateFile { stats: stats.clone() };
+    let file = StateFile {
+        stats: stats.clone(),
+    };
     if let Ok(text) = serde_json::to_string_pretty(&file) {
         let _ = std::fs::write(path, text);
     }

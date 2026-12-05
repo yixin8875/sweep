@@ -26,14 +26,32 @@ pub struct CleanSection {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanPreview {
+    pub run_id: u64,
     pub sections: Vec<CleanSection>,
     pub total_bytes: u64,
     pub item_count: u64,
     pub free_bytes: Option<u64>,
+    /// Still scanning; the totals below are not final yet.
     pub partial: bool,
+    /// Some directories were skipped because of permissions.
+    pub permission_limited: bool,
     pub done: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskResult {
+    pub ok: bool,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub freed_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub output_tail: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -52,11 +70,17 @@ pub struct RunResult {
 
 impl RunResult {
     pub fn ok() -> Self {
-        Self { ok: true, message: None }
+        Self {
+            ok: true,
+            message: None,
+        }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        Self { ok: false, message: Some(message.into()) }
+        Self {
+            ok: false,
+            message: Some(message.into()),
+        }
     }
 }
 
@@ -128,6 +152,13 @@ pub struct UninstallApp {
     pub uninstall_string: Option<String>,
     #[serde(rename = "iconSource", skip_serializing_if = "Option::is_none")]
     pub icon_source: Option<String>,
+    /// Present when Sweep can list the app but cannot start its uninstaller.
+    #[serde(
+        default,
+        rename = "unsupportedReason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unsupported_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,6 +167,15 @@ pub struct UpdateItem {
     pub id: String,
     pub current: String,
     pub available: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatesPayload {
+    pub items: Vec<UpdateItem>,
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -150,4 +190,3 @@ pub struct ProcessRef {
     pub pid: u32,
     pub name: String,
 }
-

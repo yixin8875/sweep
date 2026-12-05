@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { StartupItem, UninstallApp, UpdateItem } from '@shared/types'
+import type { StartupItem, UninstallApp, UpdatesPayload } from '@shared/types'
 import { Modal } from '../components/Modal'
 import { formatBytes, formatGB } from '../lib/format'
 import { toast } from '../lib/toast'
@@ -28,11 +28,11 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const [confirming, setConfirming] = useState(false)
   const [uninstalling, setUninstalling] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0 })
-  const [updates, setUpdates] = useState<UpdateItem[] | null>(null)
+  const [updates, setUpdates] = useState<UpdatesPayload | null>(null)
   const [startups, setStartups] = useState<StartupItem[] | null>(null)
   const [updatesLoading, setUpdatesLoading] = useState(false)
   const [startupsLoading, setStartupsLoading] = useState(false)
-  const [updatesError, setUpdatesError] = useState(false)
+  const [updatesError, setUpdatesError] = useState<string | null>(null)
   const [startupsError, setStartupsError] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -57,13 +57,13 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
 
   const loadUpdates = useCallback(async (): Promise<void> => {
     setUpdatesLoading(true)
-    setUpdatesError(false)
+    setUpdatesError(null)
     try {
       setUpdates(await window.sweep.software.updates())
-    } catch {
+    } catch (error) {
       toast('无法读取可用更新')
-      setUpdatesError(true)
-      setUpdates([])
+      setUpdatesError(String(error))
+      setUpdates(null)
     } finally {
       setUpdatesLoading(false)
     }
@@ -145,44 +145,68 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   }
 
   const runUninstall = async (): Promise<void> => {
-    const ids = selectedApps.map((app) => app.id)
-    if (ids.length === 0) return
+    const targets = selectedApps
+    if (targets.length === 0) return
     setUninstalling(true)
-    setProgress({ done: 0, total: ids.length })
+    setProgress({ done: 0, total: targets.length })
     let started = 0
-    for (let index = 0; index < ids.length; index += 1) {
-      setProgress({ done: index, total: ids.length })
+    const failures: string[] = []
+    for (let index = 0; index < targets.length; index += 1) {
+      const app = targets[index]
+      setProgress({ done: index, total: targets.length })
+      if (app.unsupportedReason) {
+        failures.push(`${app.name}：${app.unsupportedReason}`)
+        continue
+      }
       try {
-        const result = await window.sweep.software.uninstall(ids[index])
+        const result = await window.sweep.software.uninstall(app.id)
         if (result.ok) started += 1
-      } catch {
-        /* reported by the count below */
+        else failures.push(`${app.name}：${result.message ?? '未能启动卸载程序'}`)
+      } catch (error) {
+        failures.push(`${app.name}：${String(error)}`)
       }
     }
-    setProgress({ done: ids.length, total: ids.length })
+    setProgress({ done: targets.length, total: targets.length })
     setUninstalling(false)
     setConfirming(false)
     setSelected(new Set())
-    toast(started > 0 ? `已启动 ${started} 个应用的卸载程序` : '未能启动卸载程序')
+    if (failures.length > 0) {
+      toast(
+        `${started} 个已启动，${failures.length} 个未启动。${failures[0]}${
+          failures.length > 1 ? ` 等 ${failures.length} 项` : ''
+        }`
+      )
+    } else {
+      toast(`已启动 ${started} 个应用的卸载程序，完成后刷新列表会更新已卸载统计`)
+    }
     void loadApps(true)
   }
 
   const toggleStartup = async (item: StartupItem): Promise<void> => {
     const next = !item.enabled
-    setStartups((current) =>
-      current ? current.map((entry) => (entry.name === item.name ? { ...entry, enabled: next } : entry)) : current
-    )
+    const patch = (enabledValue: boolean): void => {
+      setStartups((current) =>
+        current
+          ? current.map((entry) =>
+              entry.id === item.id
+                ? { ...entry, enabled: enabledValue, source: enabledValue ? (entry.origin ?? entry.source) : 'disabled' }
+                : entry
+            )
+          : current
+      )
+    }
+    patch(next)
     try {
       const result = await window.sweep.software.toggleStartup(item as unknown as Record<string, unknown>, next)
       if (!result.ok) {
-        setStartups((current) =>
-          current
-            ? current.map((entry) => (entry.name === item.name ? { ...entry, enabled: item.enabled } : entry))
-            : current
-        )
+        patch(item.enabled)
         toast(result.message ?? '无法修改启动项')
+      } else if (next) {
+        // Reload so a restored item picks up its live id and hive.
+        void loadStartups()
       }
     } catch {
+      patch(item.enabled)
       toast('无法修改启动项')
     }
   }
@@ -311,9 +335,13 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                       )}
                     </div>
                     <div className="sw-main">
-                      <div className="sw-name">{app.name}</div>
+                      <div className="sw-name">
+                        {app.name}
+                        {app.unsupportedReason ? <span className="scope-chip">不支持</span> : null}
+                      </div>
                       <div className="sw-sub">
-                        {[app.version, app.size].filter(Boolean).join(' · ') || app.source}
+                        {app.unsupportedReason ??
+                          ([app.version, app.size].filter(Boolean).join(' · ') || app.source)}
                       </div>
                     </div>
                     <span className={`checkbox ${checked ? 'checked' : ''}`} aria-hidden="true">
@@ -344,22 +372,34 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
       {section === 'updates' ? (
         <>
           <div className="list-meta">
-            {updatesLoading || updates === null
+            {updatesLoading
               ? '正在检查可用更新…'
-              : updatesError
-                ? '无法检查可用更新'
-                : `${updates.length} 个可用更新`}
+              : updates?.tool === 'missing'
+                ? '未检测到更新工具'
+                : updatesError || updates?.error
+                  ? '检查更新失败'
+                  : `${updates?.items.length ?? 0} 个可用更新`}
           </div>
           <div className="sw-list">
-            {updatesLoading || updates === null ? (
+            {updatesLoading ? (
               <div className="empty-state">
                 <span className="spinner" />
-                正在通过 winget 检查更新…
+                正在通过 winget / Homebrew 检查更新…
               </div>
-            ) : updatesError ? (
-              <div className="empty-state">无法检查可用更新，请确认 winget 可用</div>
-            ) : updates.length > 0 ? (
-              updates.map((item) => (
+            ) : updates?.tool === 'missing' ? (
+              <div className="empty-state">
+                未检测到 winget 或 Homebrew
+                <div className="sheet-desc">
+                  安装更新工具后即可检查；当前不会把“检测失败”显示成“全部最新”。
+                </div>
+              </div>
+            ) : updatesError || updates?.error ? (
+              <div className="empty-state">
+                无法检查可用更新
+                <div className="sheet-desc">{updatesError ?? updates?.error}</div>
+              </div>
+            ) : updates && updates.items.length > 0 ? (
+              updates.items.map((item) => (
                 <div className="sw-row update" key={item.id}>
                   <div className="sw-icon">
                     <span className="letter">{initial(item.name)}</span>
@@ -386,7 +426,9 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
             )}
           </div>
           <div className="list-meta" style={{ marginTop: 0 }}>
-            更新检查由 winget 提供，升级请使用 winget upgrade
+            {updates?.tool === 'missing'
+              ? '安装 winget（Windows）或 Homebrew（macOS）后可检查更新'
+              : '当前版本仅支持检查更新；升级请使用 winget upgrade / brew upgrade'}
           </div>
         </>
       ) : null}
@@ -409,8 +451,8 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
             ) : startupsError ? (
               <div className="empty-state">无法读取开机启动项</div>
             ) : startups.length > 0 ? (
-              startups.map((item, index) => (
-                <div className="startup-row" key={`${item.name}-${index}`}>
+              startups.map((item) => (
+                <div className="startup-row" key={item.id}>
                   <div className="sw-icon" style={{ width: 34, height: 34 }}>
                     <span className="letter">{initial(item.name)}</span>
                   </div>
@@ -418,13 +460,21 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                     <div className="sw-name">
                       {item.name}
                       <span className="scope-chip">{item.scope === 'system' ? '系统' : '用户'}</span>
+                      {item.needs_admin ? <span className="scope-chip">需管理员</span> : null}
+                      {!item.enabled ? <span className="scope-chip">已禁用</span> : null}
                     </div>
-                    <div className="startup-cmd">{item.command}</div>
+                    <div className="startup-cmd">{item.command || '—'}</div>
                   </div>
                   <button
                     className={`switch ${item.enabled ? 'on' : ''}`}
                     onClick={() => void toggleStartup(item)}
-                    title={item.enabled ? '禁用' : '启用'}
+                    title={
+                      item.needs_admin && !item.enabled
+                        ? '启用需要管理员权限'
+                        : item.enabled
+                          ? '禁用'
+                          : '启用'
+                    }
                   />
                 </div>
               ))

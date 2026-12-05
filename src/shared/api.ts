@@ -7,8 +7,10 @@ import type {
   OutputEvent,
   RunResult,
   StatusSnapshot,
+  TaskResult,
+  TaskState,
   UninstallApp,
-  UpdateItem
+  UpdatesPayload
 } from './types'
 
 export type Unsubscribe = () => void
@@ -44,12 +46,14 @@ export interface SweepApi {
     openExternal(url: string): Promise<void>
     version(): Promise<string>
     hide(): void
+    onQuitRequested(cb: (kind: string) => void): Unsubscribe
+    quit(): Promise<void>
   }
   clean: {
-    startPreview(): Promise<void>
+    startPreview(): Promise<number>
     cancelPreview(): Promise<void>
     onPreview(cb: (preview: CleanPreview) => void): Unsubscribe
-    run(): Promise<{ ok: boolean; freedBytes: number; code: number | null }>
+    run(): Promise<TaskResult>
     cancel(): Promise<void>
     onOutput(cb: (event: OutputEvent) => void): Unsubscribe
   }
@@ -57,14 +61,17 @@ export interface SweepApi {
     list(force?: boolean): Promise<UninstallApp[]>
     onIcon(cb: (id: string, icon: string | null) => void): Unsubscribe
     uninstall(id: string): Promise<RunResult>
-    updates(): Promise<UpdateItem[]>
+    updates(): Promise<UpdatesPayload>
     startups(): Promise<Array<Record<string, unknown>>>
     toggleStartup(item: Record<string, unknown>, enabled: boolean): Promise<RunResult>
   }
   optimize: {
-    run(): Promise<{ ok: boolean; code: number | null }>
+    run(): Promise<TaskResult>
     cancel(): Promise<void>
     onOutput(cb: (event: OutputEvent) => void): Unsubscribe
+  }
+  task: {
+    onState(cb: (state: TaskState) => void): Unsubscribe
   }
   analyze: {
     scan(path?: string): Promise<AnalyzeResult>
@@ -86,6 +93,8 @@ export interface SweepApi {
   tray: {
     hide(): void
     stats(): Promise<AppStats>
+    onStats(cb: (stats: AppStats) => void): Unsubscribe
+    onShown(cb: () => void): Unsubscribe
     setKeepAwake(on: boolean): Promise<boolean>
     keepAwake(): Promise<boolean>
     startCleanScreen(): Promise<void>
