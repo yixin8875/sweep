@@ -31,26 +31,50 @@ export function TrayPanel(): JSX.Element {
   const [keepAwake, setKeepAwake] = useState(false)
   const [gpuHistory, setGpuHistory] = useState<number[]>([])
   const [gpuUsage, setGpuUsage] = useState<number | null>(null)
+  const [gpuSupported, setGpuSupported] = useState<boolean | null>(null)
 
   useEffect(() => {
-    void window.sweep.status.start()
+    // The panel webview stays alive while hidden; only hold a status sampling
+    // reference while it is actually on screen.
+    let acquired = false
+    const acquire = (): void => {
+      if (acquired) return
+      acquired = true
+      void window.sweep.status.start()
+    }
+    const release = (): void => {
+      if (!acquired) return
+      acquired = false
+      void window.sweep.status.stop()
+    }
+    acquire()
     void window.sweep.tray.stats().then(setStats).catch(() => undefined)
     void window.sweep.tray.keepAwake().then(setKeepAwake).catch(() => undefined)
     const offSnapshot = window.sweep.status.onSnapshot(setSnapshot)
     const offGpu = window.sweep.status.onGpu((sample) => {
+      if (sample.supported === false) {
+        setGpuSupported(false)
+        setGpuUsage(null)
+        return
+      }
+      if (sample.supported === true) setGpuSupported(true)
       if (sample.usage == null) return
       setGpuUsage(sample.usage)
       setGpuHistory((history) => [...history.slice(-47), sample.usage ?? 0])
     })
     const offStats = window.sweep.tray.onStats(setStats)
     const offShown = window.sweep.tray.onShown(() => {
+      acquire()
       void window.sweep.tray.stats().then(setStats).catch(() => undefined)
     })
+    const offHidden = window.sweep.tray.onHidden(release)
     return () => {
       offSnapshot()
       offGpu()
       offStats()
       offShown()
+      offHidden()
+      release()
     }
   }, [])
 
@@ -78,6 +102,7 @@ export function TrayPanel(): JSX.Element {
   const writeRate = snapshot?.disk_io?.write_rate ?? 0
   const ioRate = readRate + writeRate
   const gpuValue = gpuUsage ?? 0
+  const gpuUnsupported = gpuSupported === false
   const diskFree = primaryDisk ? Math.max(0, primaryDisk.total - primaryDisk.used) : 0
   const [netValue, netUnit] = splitValue(formatRate(netRx))
   const [ioValue, ioUnit] = splitValue(formatRate(ioRate))
@@ -155,20 +180,26 @@ export function TrayPanel(): JSX.Element {
           <div className="tray-card">
             <div className="tray-card-head">
               GPU
-              <span className="badge">{gpuUsage == null ? '未检测' : `${formatPercent(gpuValue)}%`}</span>
+              <span className="badge">
+                {gpuUnsupported ? '不支持' : gpuUsage == null ? '未检测' : `${formatPercent(gpuValue)}%`}
+              </span>
             </div>
             <div className="tray-value">
-              {gpuUsage == null ? '—' : formatPercent(gpuValue)}
-              <span className="unit">%</span>
+              {gpuUnsupported || gpuUsage == null ? '—' : formatPercent(gpuValue)}
+              {!gpuUnsupported && gpuUsage != null ? <span className="unit">%</span> : null}
             </div>
             <div style={{ marginTop: 'auto', paddingTop: 8 }}>
-              <Sparkline
-                data={gpuHistory.length > 1 ? gpuHistory : [0, gpuValue]}
-                color="#d8c47a"
-                height={26}
-              />
+              {gpuUsage != null ? (
+                <Sparkline
+                  data={gpuHistory.length > 1 ? gpuHistory : [0, gpuValue]}
+                  color="#d8c47a"
+                  height={26}
+                />
+              ) : null}
             </div>
-            <div className="tray-foot">{loadLabel(gpuValue)}</div>
+            <div className="tray-foot">
+              {gpuUnsupported ? '未检测到受支持的 GPU' : loadLabel(gpuValue)}
+            </div>
           </div>
 
           <div className="tray-card">
@@ -277,6 +308,7 @@ export function TrayPanel(): JSX.Element {
           <button
             className={keepAwake ? 'tray-action active' : 'tray-action'}
             onClick={() => void toggleKeepAwake()}
+            aria-pressed={keepAwake}
           >
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
               <circle cx="8" cy="8" r="3.2" />
@@ -284,11 +316,17 @@ export function TrayPanel(): JSX.Element {
             </svg>
             常亮
           </button>
+          <button className="tray-action" onClick={() => void window.sweep.tray.openClean()}>
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+              <path d="M2.5 12.5h11M4 12.5V7.2l4-3.2 4 3.2v5.3M6.4 12.5V9.4h3.2v3.1" />
+            </svg>
+            打开清理
+          </button>
           <button className="tray-action" onClick={() => void window.sweep.tray.startCleanScreen()}>
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
               <path d="M3 3l10 10M6.4 2.2l7.4 7.4-2.1 2.1L4.3 4.3z" />
             </svg>
-            清洁
+            清洁屏幕
           </button>
         </div>
 

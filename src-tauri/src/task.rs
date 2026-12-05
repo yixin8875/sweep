@@ -12,6 +12,7 @@ use tokio::process::Child;
 pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub const OPTIMIZE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 pub const OUTPUT_TAIL_LIMIT: usize = 60;
 
@@ -21,6 +22,7 @@ pub enum TaskKind {
     Preview,
     Clean,
     Optimize,
+    Upgrade,
 }
 
 impl TaskKind {
@@ -29,6 +31,7 @@ impl TaskKind {
             TaskKind::Preview => "扫描",
             TaskKind::Clean => "清理",
             TaskKind::Optimize => "优化",
+            TaskKind::Upgrade => "升级",
         }
     }
 }

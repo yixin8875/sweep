@@ -11,7 +11,7 @@ interface OptimizeScreenProps {
 const OPTIMIZE_ITEMS = [
   '磁盘优化（TRIM / 碎片整理检查）',
   'DNS 缓存与网络刷新',
-  '系统文件检查（自动跳过 SFC 扫描）',
+  '系统文件检查（按设置决定是否运行 SFC）',
   '磁盘健康与 Windows 更新状态检查'
 ]
 
@@ -36,9 +36,18 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
   const [showLog, setShowLog] = useState(false)
   const [lines, setLines] = useState<string[]>([])
   const [result, setResult] = useState<TaskResult | null>(null)
+  const [sfcPolicy, setSfcPolicy] = useState('skip')
+  const [runSfc, setRunSfc] = useState(false)
   const logRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef(active)
   activeRef.current = active
+
+  useEffect(() => {
+    window.sweep.settings
+      .get()
+      .then((settings) => setSfcPolicy(settings.sfcPolicy))
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     return window.sweep.optimize.onOutput((event) => {
@@ -58,7 +67,7 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
     setRunning(true)
     setShowLog(true)
     try {
-      const outcome = await window.sweep.optimize.run()
+      const outcome = await window.sweep.optimize.run(sfcPolicy === 'ask' && runSfc)
       setResult(outcome)
       if (outcome.ok) toast('优化完成')
       else if (outcome.status === 'cancelled') toast('已停止优化')
@@ -107,7 +116,11 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
           onClose={() => setConfirming(false)}
           footer={
             <>
-              <span className="sheet-note">SFC 扫描将自动跳过 · 部分项目可能需要管理员权限</span>
+              <span className="sheet-note">
+                {sfcPolicy === 'ask'
+                  ? '按你的选择决定是否运行 SFC · 部分项目可能需要管理员权限'
+                  : 'SFC 扫描已按设置跳过 · 部分项目可能需要管理员权限'}
+              </span>
               <div className="sheet-actions">
                 <button className="btn-quiet" onClick={() => setConfirming(false)}>
                   取消
@@ -124,6 +137,16 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
               <span className="clean-item-name">{item}</span>
             </div>
           ))}
+          {sfcPolicy === 'ask' ? (
+            <label className="setting-check">
+              <input
+                type="checkbox"
+                checked={runSfc}
+                onChange={(event) => setRunSfc(event.target.checked)}
+              />
+              <span>运行系统文件检查（SFC），可能需要数分钟</span>
+            </label>
+          ) : null}
         </Modal>
       ) : null}
 
@@ -144,7 +167,9 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
             <>
               <span className="sheet-note">
                 {running
-                  ? 'SFC 检查会自动回答“跳过”'
+                  ? sfcPolicy === 'ask' && runSfc
+                    ? 'SFC 检查正在运行，可能需要数分钟'
+                    : 'SFC 检查已跳过'
                   : result?.outputTail.length
                     ? `已保留最后 ${result.outputTail.length} 行输出`
                     : '输出可能包含英文'}

@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { StartupItem, UninstallApp, UpdatesPayload } from '@shared/types'
+import type {
+  LeftoverPayload,
+  StartupItem,
+  UninstallApp,
+  UpdateItem,
+  UpgradeItemResult,
+  UpdatesPayload
+} from '@shared/types'
 import { Modal } from '../components/Modal'
 import { formatBytes, formatGB } from '../lib/format'
 import { toast } from '../lib/toast'
@@ -34,13 +41,60 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const [startupsLoading, setStartupsLoading] = useState(false)
   const [updatesError, setUpdatesError] = useState<string | null>(null)
   const [startupsError, setStartupsError] = useState(false)
+  const [upgradeTargets, setUpgradeTargets] = useState<UpdateItem[] | null>(null)
+  const [upgrading, setUpgrading] = useState(false)
+  const [upgradePanel, setUpgradePanel] = useState(false)
+  const [upgradeLines, setUpgradeLines] = useState<string[]>([])
+  const [upgradeResults, setUpgradeResults] = useState<UpgradeItemResult[]>([])
+  const [leftoverApp, setLeftoverApp] = useState<UninstallApp | null>(null)
+  const [leftovers, setLeftovers] = useState<LeftoverPayload | null>(null)
+  const [leftoverSelected, setLeftoverSelected] = useState<Set<string>>(() => new Set())
+  const [leftoverBusy, setLeftoverBusy] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const upgradeLogRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     return window.sweep.software.onIcon((id, icon) => {
       setIcons((current) => (current[id] === icon ? current : { ...current, [id]: icon }))
     })
   }, [])
+
+  useEffect(() => {
+    return window.sweep.software.onUpgrade((progress) => {
+      if (progress.line) {
+        setUpgradeLines((current) => [...current.slice(-300), `[${progress.name}] ${progress.line}`])
+      } else if (progress.status !== 'running') {
+        const label =
+          progress.status === 'succeeded'
+            ? '升级完成'
+            : progress.status === 'skipped'
+              ? '已跳过'
+              : progress.status === 'cancelled'
+                ? '已取消'
+                : '升级失败'
+        setUpgradeLines((current) => [
+          ...current.slice(-300),
+          `[${progress.name}] ${label}${progress.message ? ` · ${progress.message}` : ''}`
+        ])
+        setUpgradeResults((current) => [
+          ...current.filter((item) => item.id !== progress.id),
+          {
+            id: progress.id,
+            name: progress.name,
+            ok: progress.status === 'succeeded',
+            status: progress.status,
+            message: progress.message,
+            needsRestart: progress.needsRestart
+          }
+        ])
+      }
+    })
+  }, [])
+
+  useEffect(() => {
+    const element = upgradeLogRef.current
+    if (element) element.scrollTop = element.scrollHeight
+  }, [upgradeLines])
 
   const loadApps = useCallback(async (force = false): Promise<void> => {
     setLoading(true)
@@ -177,9 +231,92 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
         }`
       )
     } else {
-      toast(`已启动 ${started} 个应用的卸载程序，完成后刷新列表会更新已卸载统计`)
+      toast(`已启动 ${started} 个应用的卸载程序；完成后可点应用行的“残留”清理缓存`)
     }
     void loadApps(true)
+  }
+
+  const startUpgrade = async (items: UpdateItem[]): Promise<void> => {
+    if (items.length === 0 || upgrading) return
+    setUpgradeTargets(null)
+    setUpgradePanel(true)
+    setUpgrading(true)
+    setUpgradeLines([])
+    setUpgradeResults([])
+    try {
+      const result = await window.sweep.software.upgradeAll(items.map((item) => item.id))
+      setUpgradeResults(result.items)
+      if (result.ok) toast('全部升级完成')
+      else if (result.cancelled) toast('已停止升级')
+      else toast('部分项目升级失败，请查看日志')
+      await loadUpdates()
+      void loadApps(true)
+    } catch (error) {
+      toast(String(error) || '升级失败')
+    } finally {
+      setUpgrading(false)
+    }
+  }
+
+  const cancelUpgrade = async (): Promise<void> => {
+    await window.sweep.software.cancelUpgrade()
+    toast('已请求停止升级')
+  }
+
+  const openLeftovers = async (app: UninstallApp): Promise<void> => {
+    setLeftoverApp(app)
+    setLeftovers(null)
+    setLeftoverSelected(new Set())
+    try {
+      const payload = await window.sweep.software.leftovers(app.id)
+      setLeftovers(payload)
+      setLeftoverSelected(
+        new Set(
+          payload.items
+            .filter((item) => item.trashable && item.confidence === 'high')
+            .map((item) => item.path)
+        )
+      )
+    } catch (error) {
+      toast(String(error))
+      setLeftoverApp(null)
+    }
+  }
+
+  const toggleLeftover = (path: string): void => {
+    setLeftoverSelected((current) => {
+      const copy = new Set(current)
+      if (copy.has(path)) copy.delete(path)
+      else copy.add(path)
+      return copy
+    })
+  }
+
+  const trashLeftovers = async (): Promise<void> => {
+    if (!leftoverApp) return
+    const paths = [...leftoverSelected]
+    if (paths.length === 0) return
+    setLeftoverBusy(true)
+    try {
+      const results = await window.sweep.software.trashLeftovers(paths)
+      const ok = results.filter((result) => result.ok).length
+      const failed = results.filter((result) => !result.ok)
+      toast(
+        failed.length === 0
+          ? `已将 ${ok} 项移入回收站`
+          : `${ok} 项已移入回收站，${failed.length} 项失败：${failed[0]?.error ?? '未知原因'}`
+      )
+      const payload = await window.sweep.software.leftovers(leftoverApp.id).catch(() => null)
+      if (payload) {
+        setLeftovers(payload)
+        setLeftoverSelected(new Set())
+        if (payload.items.length === 0) setLeftoverApp(null)
+      }
+    } catch (error) {
+      toast(String(error))
+    } finally {
+      setLeftoverBusy(false)
+    }
   }
 
   const toggleStartup = async (item: StartupItem): Promise<void> => {
@@ -295,6 +432,15 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
               )}
             </>
           ) : null}
+          {section === 'updates' && updates && updates.items.length > 0 ? (
+            <button
+              className="btn-primary toolbar-action"
+              disabled={upgrading}
+              onClick={() => setUpgradeTargets(updates.items)}
+            >
+              全部升级
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -344,6 +490,16 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                           ([app.version, app.size].filter(Boolean).join(' · ') || app.source)}
                       </div>
                     </div>
+                    <button
+                      className="row-action"
+                      title="检查卸载残留"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void openLeftovers(app)
+                      }}
+                    >
+                      残留
+                    </button>
                     <span className={`checkbox ${checked ? 'checked' : ''}`} aria-hidden="true">
                       {checked ? (
                         <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -412,6 +568,13 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                       {item.available}
                     </div>
                   </div>
+                  <button
+                    className="row-action update-action"
+                    disabled={upgrading}
+                    onClick={() => setUpgradeTargets([item])}
+                  >
+                    升级
+                  </button>
                   <span className="update-badge">可更新</span>
                 </div>
               ))
@@ -428,7 +591,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
           <div className="list-meta" style={{ marginTop: 0 }}>
             {updates?.tool === 'missing'
               ? '安装 winget（Windows）或 Homebrew（macOS）后可检查更新'
-              : '当前版本仅支持检查更新；升级请使用 winget upgrade / brew upgrade'}
+              : '升级会逐个调用 winget / Homebrew，可能弹出系统授权窗口'}
           </div>
         </>
       ) : null}
@@ -468,6 +631,8 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                   <button
                     className={`switch ${item.enabled ? 'on' : ''}`}
                     onClick={() => void toggleStartup(item)}
+                    aria-pressed={item.enabled}
+                    aria-label={`${item.name} 开机启动`}
                     title={
                       item.needs_admin && !item.enabled
                         ? '启用需要管理员权限'
@@ -516,6 +681,162 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
               </span>
             </div>
           ))}
+        </Modal>
+      ) : null}
+
+      {upgradeTargets ? (
+        <Modal
+          title="升级软件"
+          desc="将逐个调用 winget（Windows）或 Homebrew（macOS）。升级期间可能弹出系统授权窗口。"
+          onClose={() => setUpgradeTargets(null)}
+          footer={
+            <>
+              <span className="sheet-note">共 {upgradeTargets.length} 项 · 升级时请保持网络连接</span>
+              <div className="sheet-actions">
+                <button className="btn-quiet" onClick={() => setUpgradeTargets(null)}>
+                  取消
+                </button>
+                <button className="btn-primary" onClick={() => void startUpgrade(upgradeTargets)}>
+                  开始升级
+                </button>
+              </div>
+            </>
+          }
+        >
+          {upgradeTargets.map((item) => (
+            <div className="clean-item" key={item.id}>
+              <span className="clean-item-name">{item.name}</span>
+              <span className="clean-item-size">
+                {item.current} → {item.available}
+              </span>
+            </div>
+          ))}
+        </Modal>
+      ) : null}
+
+      {upgradePanel ? (
+        <Modal
+          title={upgrading ? '正在升级' : '升级结束'}
+          desc={
+            upgrading
+              ? '每个软件按顺序升级，输出实时显示在下方。可随时停止，已完成的升级不会回滚。'
+              : `${upgradeResults.filter((item) => item.ok).length} / ${upgradeResults.length} 项升级成功`
+          }
+          onClose={() => {
+            if (!upgrading) setUpgradePanel(false)
+          }}
+          footer={
+            <>
+              <span className="sheet-note">
+                {upgrading
+                  ? '停止后当前安装可能被中断，请谨慎操作'
+                  : upgradeResults.some((item) => item.needsRestart)
+                    ? '部分项目需要重启系统后才能生效'
+                    : '升级结果已记录在上方日志'}
+              </span>
+              <div className="sheet-actions">
+                {upgrading ? (
+                  <button className="btn-quiet" onClick={() => void cancelUpgrade()}>
+                    停止
+                  </button>
+                ) : (
+                  <button className="btn-primary" onClick={() => setUpgradePanel(false)}>
+                    完成
+                  </button>
+                )}
+              </div>
+            </>
+          }
+        >
+          <div className="log-view" ref={upgradeLogRef}>
+            {upgradeLines.length === 0 ? (
+              <div className="log-line muted">等待升级程序输出…</div>
+            ) : (
+              upgradeLines.map((line, index) => (
+                <div className="log-line" key={index}>
+                  {line}
+                </div>
+              ))
+            )}
+          </div>
+        </Modal>
+      ) : null}
+
+      {leftoverApp ? (
+        <Modal
+          title={`${leftoverApp.name} · 卸载残留`}
+          desc="只列出与软件名或 Bundle ID 完全匹配的缓存目录；默认勾选高置信度项目。"
+          onClose={() => {
+            if (!leftoverBusy) setLeftoverApp(null)
+          }}
+          footer={
+            <>
+              <span className="sheet-note">
+                {leftovers === null
+                  ? '正在扫描残留…'
+                  : `已选择 ${leftoverSelected.size} 项 · ${formatBytes(
+                      leftovers.items
+                        .filter((item) => leftoverSelected.has(item.path))
+                        .reduce((sum, item) => sum + item.sizeBytes, 0)
+                    )}`}
+              </span>
+              <div className="sheet-actions">
+                <button
+                  className="btn-quiet"
+                  disabled={leftoverBusy}
+                  onClick={() => setLeftoverApp(null)}
+                >
+                  关闭
+                </button>
+                <button
+                  className="btn-primary"
+                  disabled={leftoverBusy || leftoverSelected.size === 0}
+                  onClick={() => void trashLeftovers()}
+                >
+                  {leftoverBusy ? '正在移入回收站…' : '移入回收站'}
+                </button>
+              </div>
+            </>
+          }
+        >
+          {leftovers === null ? (
+            <div className="empty-state">
+              <span className="spinner" />
+              正在扫描缓存与配置目录…
+            </div>
+          ) : leftovers.items.length === 0 ? (
+            <div className="sheet-desc">没有找到可清理的残留目录。</div>
+          ) : (
+            <div className="leftover-list">
+              {leftovers.items.map((item) => (
+                <label
+                  className={`leftover-row ${item.trashable ? '' : 'disabled'}`}
+                  key={item.path}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!item.trashable || leftoverBusy}
+                    checked={leftoverSelected.has(item.path)}
+                    onChange={() => toggleLeftover(item.path)}
+                  />
+                  <div className="leftover-main">
+                    <div className="leftover-path" title={item.path}>
+                      {item.path}
+                    </div>
+                    <div className="leftover-sub">
+                      <span className="scope-chip">{item.kind}</span>
+                      {item.confidence === 'medium' ? (
+                        <span className="scope-chip">匹配度中</span>
+                      ) : null}
+                      {item.needsAdmin ? <span className="scope-chip">需管理员</span> : null}
+                      {!item.trashable ? <span className="scope-chip">受保护</span> : null}
+                    </div>
+                  </div>
+                  <span className="leftover-size">{formatBytes(item.sizeBytes)}</span>
+                </label>
+              ))}
+            </div>
+          )}
         </Modal>
       ) : null}
     </div>

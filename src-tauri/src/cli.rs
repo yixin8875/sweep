@@ -25,8 +25,9 @@ use tokio::{
 
 use crate::paths::{self, strip_verbatim};
 use crate::types::{
-    CleanItem, CleanPreview, CleanSection, CliInfo, DiskUsage, HardwareExtra, IconPayload,
-    OutputEvent, ProcessRef, RunResult, TrashResult, UninstallApp, UpdateItem, UpdatesPayload,
+    CleanItem, CleanOptions, CleanPreview, CleanSection, CliInfo, DiskUsage, HardwareExtra,
+    IconPayload, OutputEvent, ProcessRef, RunResult, TrashResult, UninstallApp, UpdateItem,
+    UpdatesPayload, UpgradeItemResult, UpgradeProgress,
 };
 
 static ANSI_RE: Lazy<Regex> =
@@ -179,6 +180,26 @@ fn mac_dry_line(raw: &str) -> Option<(String, u64, u64)> {
     Some((label, size, 0))
 }
 
+/// Orphan items (macOS dry lines, or Windows items before any header) all
+/// share one synthetic "其他" section instead of creating a new one each time.
+fn orphan_section(sections: &mut Vec<CleanSection>, current: &mut Option<usize>) -> usize {
+    if let Some(index) = *current {
+        return index;
+    }
+    let index = sections
+        .iter()
+        .position(|section| section.name == "其他")
+        .unwrap_or_else(|| {
+            sections.push(CleanSection {
+                name: "其他".into(),
+                items: Vec::new(),
+            });
+            sections.len() - 1
+        });
+    *current = Some(index);
+    index
+}
+
 pub fn parse_clean_preview(
     text: &str,
     done: bool,
@@ -223,13 +244,7 @@ pub fn parse_clean_preview(
                 .get(2)
                 .and_then(|m| m.as_str().parse::<u64>().ok())
                 .unwrap_or(1);
-            let index = current.unwrap_or_else(|| {
-                sections.push(CleanSection {
-                    name: "其他".into(),
-                    items: Vec::new(),
-                });
-                sections.len() - 1
-            });
+            let index = orphan_section(&mut sections, &mut current);
             sections[index].items.push(CleanItem {
                 name,
                 size_bytes: bytes,
@@ -241,13 +256,7 @@ pub fn parse_clean_preview(
         }
 
         if let Some((name, bytes, count)) = mac_dry_line(line) {
-            let index = current.unwrap_or_else(|| {
-                sections.push(CleanSection {
-                    name: "其他".into(),
-                    items: Vec::new(),
-                });
-                sections.len() - 1
-            });
+            let index = orphan_section(&mut sections, &mut current);
             sections[index].items.push(CleanItem {
                 name,
                 size_bytes: bytes,
@@ -376,13 +385,13 @@ pub fn discover(app: &AppHandle) -> Option<CliPaths> {
         let status_bin = root.join("bin").join("status.exe");
         let analyze_bin = root.join("bin").join("analyze.exe");
         let version = std::fs::read_to_string(root.join("VERSION")).ok();
-        return Some(CliPaths {
+        Some(CliPaths {
             root,
             mole_script,
             status_bin,
             analyze_bin,
             version,
-        });
+        })
     }
 
     #[cfg(target_os = "macos")]
@@ -539,10 +548,11 @@ fn spawn_mole(cli: &CliPaths, args: &[&str], piped_stdin: bool) -> std::io::Resu
     ))
 }
 
-fn spawn_status(cli: &CliPaths) -> std::io::Result<Child> {
+fn spawn_status(cli: &CliPaths, interval: &str) -> std::io::Result<Child> {
     let mut command = Command::new(&cli.status_bin);
+    let interval = format!("--interval={interval}");
     command
-        .args(["--watch", "--interval=1s"])
+        .args(["--watch", interval.as_str()])
         .current_dir(&cli.root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -878,7 +888,7 @@ fn find_exe(dir: &Path, app_name: &str) -> Option<PathBuf> {
         let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
         exes.push((path, size));
     }
-    exes.sort_by(|a, b| b.1.cmp(&a.1));
+    exes.sort_by_key(|a| std::cmp::Reverse(a.1));
     let named = exes.iter().find(|(path, _)| {
         let base = path
             .file_stem()
@@ -1320,6 +1330,284 @@ pub async fn list_updates() -> UpdatesPayload {
         tool: "missing".into(),
         error: Some("当前平台不支持更新检查".into()),
     }
+}
+
+fn spawn_upgrade(item: &UpdateItem) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    {
+        let mut command = Command::new("winget");
+        command
+            .args([
+                "upgrade",
+                "--id",
+                &item.id,
+                "--exact",
+                "--silent",
+                "--accept-package-agreements",
+                "--accept-source-agreements",
+                "--disable-interactivity",
+            ])
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .creation_flags(0x08000000);
+        return command.spawn();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("brew");
+        command
+            .args(["upgrade", &item.id])
+            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+            .env("HOMEBREW_NO_ENV_HINTS", "1")
+            .env("NONINTERACTIVE", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        return command.spawn();
+    }
+
+    #[allow(unreachable_code)]
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "unsupported platform",
+    ))
+}
+
+/// Upgrade each item in turn, streaming progress. A cancelled batch stops the
+/// running installer and marks the rest as skipped; one failure does not stop
+/// the remaining upgrades.
+pub async fn upgrade_items<F>(
+    items: &[UpdateItem],
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    mut on_progress: F,
+) -> Vec<UpgradeItemResult>
+where
+    F: FnMut(UpgradeProgress),
+{
+    let total = items.len();
+    let mut results = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if *cancel.borrow() {
+            results.push(UpgradeItemResult {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                ok: false,
+                status: "skipped".into(),
+                message: Some("已取消".into()),
+                needs_restart: false,
+            });
+            on_progress(UpgradeProgress {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                index,
+                total,
+                status: "skipped".into(),
+                line: None,
+                message: Some("已取消".into()),
+                needs_restart: false,
+            });
+            continue;
+        }
+
+        on_progress(UpgradeProgress {
+            id: item.id.clone(),
+            name: item.name.clone(),
+            index,
+            total,
+            status: "running".into(),
+            line: None,
+            message: None,
+            needs_restart: false,
+        });
+
+        let mut child = match spawn_upgrade(item) {
+            Ok(child) => child,
+            Err(error) => {
+                let message = format!("无法启动升级程序: {error}");
+                results.push(UpgradeItemResult {
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                    ok: false,
+                    status: "failed".into(),
+                    message: Some(message.clone()),
+                    needs_restart: false,
+                });
+                on_progress(UpgradeProgress {
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                    index,
+                    total,
+                    status: "failed".into(),
+                    line: None,
+                    message: Some(message),
+                    needs_restart: false,
+                });
+                continue;
+            }
+        };
+
+        let Some(stdout) = child.stdout.take() else {
+            continue;
+        };
+        let Some(stderr) = child.stderr.take() else {
+            continue;
+        };
+        let mut out_lines = BufReader::new(stdout).lines();
+        let mut err_lines = BufReader::new(stderr).lines();
+        let mut out_done = false;
+        let mut err_done = false;
+        let mut text = String::new();
+        let mut err_text = String::new();
+        let deadline = tokio::time::Instant::now() + crate::task::UPGRADE_TIMEOUT;
+        let mut cancelled = false;
+        let mut timed_out = false;
+
+        loop {
+            if out_done && err_done {
+                break;
+            }
+            tokio::select! {
+                _ = cancel.changed() => {
+                    crate::task::kill_child_tree(&mut child).await;
+                    cancelled = true;
+                    break;
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    crate::task::kill_child_tree(&mut child).await;
+                    timed_out = true;
+                    break;
+                }
+                line = out_lines.next_line(), if !out_done => {
+                    match line {
+                        Ok(Some(line)) => {
+                            for part in strip_ansi(&line).split('\r') {
+                                let part = part.trim();
+                                if part.is_empty() {
+                                    continue;
+                                }
+                                text.push_str(part);
+                                text.push('\n');
+                                on_progress(UpgradeProgress {
+                                    id: item.id.clone(),
+                                    name: item.name.clone(),
+                                    index,
+                                    total,
+                                    status: "running".into(),
+                                    line: Some(part.to_string()),
+                                    message: None,
+                                    needs_restart: false,
+                                });
+                            }
+                        }
+                        Ok(None) => out_done = true,
+                        Err(_) => out_done = true,
+                    }
+                }
+                line = err_lines.next_line(), if !err_done => {
+                    match line {
+                        Ok(Some(line)) => {
+                            for part in strip_ansi(&line).split('\r') {
+                                let part = part.trim();
+                                if part.is_empty() {
+                                    continue;
+                                }
+                                err_text.push_str(part);
+                                err_text.push('\n');
+                                on_progress(UpgradeProgress {
+                                    id: item.id.clone(),
+                                    name: item.name.clone(),
+                                    index,
+                                    total,
+                                    status: "running".into(),
+                                    line: Some(part.to_string()),
+                                    message: None,
+                                    needs_restart: false,
+                                });
+                            }
+                        }
+                        Ok(None) => err_done = true,
+                        Err(_) => err_done = true,
+                    }
+                }
+            }
+        }
+
+        let status = if cancelled || timed_out {
+            None
+        } else {
+            match timeout(Duration::from_secs(10), child.wait()).await {
+                Ok(Ok(status)) => Some(status),
+                Ok(Err(_)) => None,
+                Err(_) => {
+                    crate::task::kill_child_tree(&mut child).await;
+                    None
+                }
+            }
+        };
+
+        let outcome = if cancelled {
+            UpgradeItemResult {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                ok: false,
+                status: "cancelled".into(),
+                message: Some("已取消".into()),
+                needs_restart: false,
+            }
+        } else if timed_out {
+            UpgradeItemResult {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                ok: false,
+                status: "failed".into(),
+                message: Some("升级超过 20 分钟仍未结束".into()),
+                needs_restart: false,
+            }
+        } else {
+            let success = status.map(|status| status.success()).unwrap_or(false);
+            let needs_restart = success
+                && (text.to_lowercase().contains("restart")
+                    || text.contains("重启")
+                    || text.contains("重新启动"));
+            let detail = err_text
+                .lines()
+                .rev()
+                .chain(text.lines().rev())
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            UpgradeItemResult {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                ok: success,
+                status: if success { "succeeded" } else { "failed" }.into(),
+                message: if success || detail.is_empty() {
+                    None
+                } else {
+                    Some(detail)
+                },
+                needs_restart,
+            }
+        };
+        on_progress(UpgradeProgress {
+            id: outcome.id.clone(),
+            name: outcome.name.clone(),
+            index,
+            total,
+            status: outcome.status.clone(),
+            line: None,
+            message: outcome.message.clone(),
+            needs_restart: outcome.needs_restart,
+        });
+        results.push(outcome);
+    }
+    results
 }
 
 pub async fn list_startups() -> Vec<Value> {
@@ -1935,27 +2223,134 @@ ConvertTo-Json -InputObject @($out) -Compress"#,
     result
 }
 
-pub async fn analyze_disk(cli: &CliPaths, target: Option<&str>) -> Result<Value, String> {
-    let child = spawn_analyze(cli, target).map_err(|error| error.to_string())?;
-    let output = timeout(Duration::from_secs(15 * 60), child.wait_with_output())
-        .await
-        .map_err(|_| "磁盘分析超时".to_string())?
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr))
-            .trim()
-            .to_string();
+async fn read_child_stream<R>(stream: R) -> String
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut reader = BufReader::new(stream);
+    let mut text = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => text.push_str(&line),
+        }
+    }
+    text
+}
+
+pub async fn analyze_disk(
+    cli: &CliPaths,
+    target: Option<&str>,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<Value, String> {
+    let mut child = spawn_analyze(cli, target).map_err(|error| error.to_string())?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_task = stdout.map(|stream| tokio::spawn(read_child_stream(stream)));
+    let err_task = stderr.map(|stream| tokio::spawn(read_child_stream(stream)));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
+    let status = tokio::select! {
+        _ = cancel.changed() => {
+            crate::task::kill_child_tree(&mut child).await;
+            return Err("已取消分析".into());
+        }
+        _ = tokio::time::sleep_until(deadline) => {
+            crate::task::kill_child_tree(&mut child).await;
+            return Err("磁盘分析超时".into());
+        }
+        status = child.wait() => status.map_err(|error| error.to_string())?,
+    };
+    let stdout = match out_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
+    let stderr = match err_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
+    if !status.success() {
+        let stderr = strip_ansi(&stderr).trim().to_string();
         return Err(if stderr.is_empty() {
             "磁盘分析失败".to_string()
         } else {
             stderr
         });
     }
-    json_value_from_text(&String::from_utf8_lossy(&output.stdout))
-        .ok_or_else(|| "无法解析磁盘分析结果".to_string())
+    json_value_from_text(&stdout).ok_or_else(|| "无法解析磁盘分析结果".to_string())
+}
+
+/// Reasons a process must never be force-killed from the UI. Critical system
+/// processes and Sweep's own process tree are protected regardless of how the
+/// renderer was reached.
+pub fn kill_block_reason(pid: u32) -> Option<String> {
+    const PROTECTED: &[&str] = &[
+        "system",
+        "idle",
+        "registry",
+        "memcompression",
+        "memory compression",
+        "csrss",
+        "wininit",
+        "winlogon",
+        "services",
+        "lsass",
+        "smss",
+        "sweep",
+        "launchd",
+        "kernel_task",
+        "windowserver",
+    ];
+
+    if pid <= 4 {
+        return Some("系统关键进程不允许结束。".to_string());
+    }
+    let own_pid = std::process::id();
+    if pid == own_pid {
+        return Some("不能结束 Sweep 自身。".to_string());
+    }
+
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+
+    let mut protected = std::collections::HashSet::new();
+    protected.insert(own_pid);
+    loop {
+        let mut changed = false;
+        for (child_pid, process) in system.processes() {
+            if let Some(parent) = process.parent() {
+                if protected.contains(&parent.as_u32()) && protected.insert(child_pid.as_u32()) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if protected.contains(&pid) {
+        return Some("不能结束 Sweep 自身或它启动的进程。".to_string());
+    }
+
+    if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
+        let raw = process.name().to_string_lossy().to_ascii_lowercase();
+        let name = raw.strip_suffix(".exe").unwrap_or(&raw).trim().to_string();
+        if PROTECTED.contains(&name.as_str()) {
+            return Some(format!(
+                "{} 是系统关键进程，不能结束。",
+                process.name().to_string_lossy()
+            ));
+        }
+    }
+    None
 }
 
 pub async fn kill_process(pid: u32) -> RunResult {
+    if let Some(reason) = kill_block_reason(pid) {
+        return RunResult::error(reason);
+    }
+
     #[cfg(windows)]
     {
         return match run_program("taskkill", &["/PID", &pid.to_string(), "/T", "/F"], 10_000).await
@@ -2030,8 +2425,32 @@ pub fn preview_error(message: impl Into<String>, run_id: u64) -> CleanPreview {
     }
 }
 
+fn clean_args<'a>(options: &CleanOptions, base: &'a [&'a str]) -> Vec<&'a str> {
+    let mut args = base.to_vec();
+    // These switches only exist in the Windows CLI. macOS decides system
+    // cleanup through the sudo session, and has no game-media/shaders pass.
+    #[cfg(windows)]
+    {
+        if options.system {
+            args.push("--system");
+        }
+        if options.game_media {
+            args.push("--game-media");
+        }
+        if options.gpu_shaders {
+            args.push("--gpu-shaders");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = options;
+    }
+    args
+}
+
 pub async fn run_clean_stream<F>(
     cli: &CliPaths,
+    options: &CleanOptions,
     mut on_output: F,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
 ) -> crate::task::TaskOutcome
@@ -2039,7 +2458,8 @@ where
     F: FnMut(OutputEvent),
 {
     let before = home_free_bytes();
-    let mut child = match spawn_mole(cli, &["clean"], false) {
+    let args = clean_args(options, &["clean"]);
+    let mut child = match spawn_mole(cli, &args, false) {
         Ok(child) => child,
         Err(error) => return crate::task::TaskOutcome::failed(error.to_string(), None, Vec::new()),
     };
@@ -2149,6 +2569,7 @@ where
 
 pub async fn run_optimize_stream<F>(
     cli: &CliPaths,
+    run_sfc: bool,
     mut on_output: F,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
 ) -> crate::task::TaskOutcome
@@ -2210,7 +2631,8 @@ where
                             answered_sfc = true;
                             if let Some(stdin) = stdin.as_mut() {
                                 use tokio::io::AsyncWriteExt;
-                                let _ = stdin.write_all(b"n\r\n").await;
+                                let answer: &[u8] = if run_sfc { b"y\r\n" } else { b"n\r\n" };
+                                let _ = stdin.write_all(answer).await;
                                 let _ = stdin.flush().await;
                             }
                         }
@@ -2273,6 +2695,7 @@ where
 
 pub async fn run_clean_preview<F>(
     cli: &CliPaths,
+    options: &CleanOptions,
     mut on_update: F,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     run_id: u64,
@@ -2280,7 +2703,8 @@ pub async fn run_clean_preview<F>(
 where
     F: FnMut(CleanPreview),
 {
-    let mut child = match spawn_mole(cli, &["clean", "--dry-run"], false) {
+    let args = clean_args(options, &["clean", "--dry-run"]);
+    let mut child = match spawn_mole(cli, &args, false) {
         Ok(child) => child,
         Err(error) => {
             let preview = preview_error(error.to_string(), run_id);
@@ -2404,11 +2828,11 @@ pub async fn gpu_sample() -> Option<crate::types::GpuSample> {
         if usage.is_none() && memory_used.is_none() {
             return None;
         }
-        return Some(crate::types::GpuSample {
+        Some(crate::types::GpuSample {
             usage,
             memory_used_mb: memory_used,
             memory_total_mb: memory_total,
-        });
+        })
     }
 
     #[cfg(not(windows))]
@@ -2417,8 +2841,63 @@ pub async fn gpu_sample() -> Option<crate::types::GpuSample> {
     }
 }
 
-pub fn status_stream(cli: &CliPaths) -> std::io::Result<Child> {
-    spawn_status(cli)
+pub fn status_stream(cli: &CliPaths, interval: &str) -> std::io::Result<Child> {
+    spawn_status(cli, interval)
+}
+
+/// Read the CLI's local operation log. The JSON is small (at most 200 rows)
+/// and a healthy CLI answers in well under a second, so one bounded call is
+/// enough; a stuck CLI is killed rather than blocking the settings panel.
+pub async fn run_history(cli: &CliPaths, limit: u32) -> Result<Value, String> {
+    let limit = limit.clamp(1, 200);
+    let limit_arg = limit.to_string();
+    let mut child = spawn_mole(cli, &["history", "--json", "--limit", &limit_arg], false)
+        .map_err(|error| error.to_string())?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_task = stdout.map(|stream| tokio::spawn(read_child_stream(stream)));
+    let err_task = stderr.map(|stream| tokio::spawn(read_child_stream(stream)));
+    let status = match timeout(Duration::from_secs(20), child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => return Err(error.to_string()),
+        Err(_) => {
+            crate::task::kill_child_tree(&mut child).await;
+            return Err("读取历史记录超时".into());
+        }
+    };
+    let stdout = match out_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
+    let stderr = match err_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
+    if !status.success() {
+        let detail = strip_ansi(&stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "无法读取历史记录".to_string()
+        } else {
+            detail
+        });
+    }
+    let mut value = json_value_from_text(&stdout).ok_or_else(|| "无法解析历史记录".to_string())?;
+    if let Value::Object(ref mut map) = value {
+        map.entry("limit")
+            .or_insert_with(|| serde_json::json!(limit));
+    }
+    Ok(value)
+}
+
+/// True when the app can already perform administrator-only actions.
+#[cfg(windows)]
+pub async fn is_admin() -> bool {
+    run_program("net", &["session"], 5_000).await.is_ok()
+}
+
+#[cfg(not(windows))]
+pub async fn is_admin() -> bool {
+    false
 }
 
 #[cfg(all(test, windows))]
@@ -2451,7 +2930,9 @@ mod tests {
             "Write-Output 'Removed: 1.0MB | Items: 2'\nStart-Sleep -Seconds 60\n",
         );
         let (sender, mut receiver) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(async move { run_clean_stream(&cli, |_| {}, &mut receiver).await });
+        let task = tokio::spawn(async move {
+            run_clean_stream(&cli, &CleanOptions::default(), |_| {}, &mut receiver).await
+        });
         tokio::time::sleep(Duration::from_millis(900)).await;
         let _ = sender.send(true);
         let outcome = timeout(Duration::from_secs(10), task)
@@ -2585,7 +3066,7 @@ mod tests {
         let (_sender, mut receiver) = tokio::sync::watch::channel(false);
         let outcome = timeout(
             Duration::from_secs(20),
-            run_clean_stream(&cli, |_| {}, &mut receiver),
+            run_clean_stream(&cli, &CleanOptions::default(), |_| {}, &mut receiver),
         )
         .await
         .expect("clean should finish");
@@ -2597,5 +3078,74 @@ mod tests {
             .unwrap_or("")
             .contains("Removed: 2.0MB"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    #[test]
+    fn parses_windows_preview_items_and_totals() {
+        let text = "Caches\n  Chrome (12 items, 1.5 GB dry)\n  Temp (3 items, 500 MB dry)\nPotential space: 2 GB | Items: 15\nFree space: 100 GB\n";
+        let preview = parse_clean_preview(text, true, None, 7);
+        assert!(preview.done);
+        assert!(!preview.partial);
+        assert_eq!(preview.run_id, 7);
+        assert_eq!(preview.sections.len(), 1);
+        assert_eq!(preview.sections[0].name, "Caches");
+        assert_eq!(preview.sections[0].items.len(), 2);
+        assert_eq!(preview.sections[0].items[0].name, "Chrome");
+        assert_eq!(preview.sections[0].items[0].count, 12);
+        assert_eq!(preview.sections[0].items[0].size_bytes, 1_610_612_736);
+        assert_eq!(preview.total_bytes, 2_147_483_648);
+        assert_eq!(preview.item_count, 15);
+        assert_eq!(preview.free_bytes, Some(107_374_182_400));
+    }
+
+    #[test]
+    fn parses_mac_preview_lines() {
+        let text = "Caches · 1.2 GB dry\nLogs · 300 MB dry\nPotential space: 1.5 GB\n";
+        let preview = parse_clean_preview(text, false, None, 1);
+        assert!(preview.partial);
+        // Lines without a category header land in the synthetic "其他" section.
+        assert_eq!(preview.sections.len(), 1);
+        assert_eq!(preview.sections[0].name, "其他");
+        assert_eq!(preview.sections[0].items.len(), 2);
+        assert_eq!(preview.total_bytes, 1_610_612_736);
+    }
+
+    #[test]
+    fn errors_clear_totals_and_flag_permission_limits() {
+        let preview = parse_clean_preview(
+            "Caches\n  Chrome (1 items, 10 MB dry)\nAccess denied\n",
+            false,
+            Some("失败".to_string()),
+            2,
+        );
+        assert_eq!(preview.total_bytes, 0);
+        assert_eq!(preview.item_count, 0);
+        assert!(preview.permission_limited);
+        assert_eq!(preview.error.as_deref(), Some("失败"));
+    }
+
+    #[test]
+    fn strips_ansi_sequences() {
+        assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m"), "red");
+    }
+
+    #[test]
+    fn blocks_critical_and_self_pids() {
+        assert!(kill_block_reason(0).is_some());
+        assert!(kill_block_reason(4).is_some());
+        assert!(kill_block_reason(std::process::id()).is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn parses_mac_size_text() {
+        assert_eq!(parse_size_text("1.5 GB"), Some(1_610_612_736));
+        assert_eq!(parse_size_text("512 KB"), Some(524_288));
+        assert_eq!(parse_size_text("n/a"), None);
     }
 }

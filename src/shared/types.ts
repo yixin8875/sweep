@@ -114,9 +114,49 @@ export interface TaskResult {
 }
 
 export interface TaskState {
-  kind: 'preview' | 'clean' | 'optimize'
+  kind: 'preview' | 'clean' | 'optimize' | 'upgrade'
   status: TaskStatus
   error?: string
+}
+
+export interface UpgradeProgress {
+  id: string
+  name: string
+  index: number
+  total: number
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped' | string
+  line?: string
+  message?: string
+  needsRestart: boolean
+}
+
+export interface UpgradeItemResult {
+  id: string
+  name: string
+  ok: boolean
+  status: 'succeeded' | 'failed' | 'cancelled' | 'skipped' | string
+  message?: string
+  needsRestart: boolean
+}
+
+export interface UpgradePayload {
+  ok: boolean
+  cancelled: boolean
+  items: UpgradeItemResult[]
+}
+
+export interface LeftoverItem {
+  path: string
+  sizeBytes: number
+  kind: string
+  confidence: 'high' | 'medium' | string
+  needsAdmin: boolean
+  trashable: boolean
+}
+
+export interface LeftoverPayload {
+  app: string
+  items: LeftoverItem[]
 }
 
 export interface UninstallApp {
@@ -146,6 +186,7 @@ export interface AnalyzeEntry {
 
 export interface AnalyzeResult {
   scan_status: string
+  scanId?: number
   path: string
   overview: boolean
   entries: AnalyzeEntry[]
@@ -204,4 +245,78 @@ export interface RunResult {
 export interface OutputEvent {
   stream: 'out' | 'err'
   line: string
+}
+
+export interface CleanOptions {
+  system: boolean
+  gameMedia: boolean
+  gpuShaders: boolean
+}
+
+export interface Settings {
+  clean: CleanOptions
+  sampleInterval: string
+  autostart: boolean
+  notify: boolean
+  sfcPolicy: string
+  language: string
+  onboarded: boolean
+}
+
+export interface WhitelistData {
+  path: string
+  entries: string[]
+  exists: boolean
+}
+
+export interface PermissionsInfo {
+  isAdmin: boolean
+  fullDiskAccess: boolean | null
+  cliFound: boolean
+  cliVersion: string | null
+  platform: string
+}
+
+export interface DiagnosticsInfo {
+  appVersion: string
+  platform: string
+  arch: string
+  cli: CliInfo
+  dataDir: string | null
+  logDir: string | null
+  whitelistPath: string
+  settings: Settings
+}
+
+export interface HistoryActionCounts {
+  removed?: number
+  recycled?: number
+  uninstalled?: number
+  skipped?: number
+  failed?: number
+  other?: number
+}
+
+export interface HistorySession {
+  command: string
+  run_id?: string
+  started_at: string
+  operation_count: number
+  actions: HistoryActionCounts
+}
+
+export interface HistoryOperation {
+  timestamp: string
+  command: string
+  run_id?: string
+  action: string
+  path: string
+  detail: string
+}
+
+export interface HistoryPayload {
+  logs?: { operations?: string }
+  limit?: number
+  sessions: HistorySession[]
+  operations: HistoryOperation[]
 }

@@ -1,9 +1,10 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex,
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -12,13 +13,21 @@ use tokio::sync::watch;
 
 use crate::{
     cli, task,
-    types::{AppStats, UninstallApp},
+    types::{AppStats, Settings, UninstallApp, UpdateItem, WindowPlacement},
 };
 
-#[derive(Default, Serialize, Deserialize)]
+const STATE_VERSION: u32 = 2;
+
+#[derive(Serialize, Deserialize)]
 struct StateFile {
     #[serde(default)]
+    version: u32,
+    #[serde(default)]
     stats: AppStats,
+    #[serde(default)]
+    settings: Settings,
+    #[serde(default)]
+    window: Option<WindowPlacement>,
 }
 
 pub enum KeepAwake {
@@ -46,15 +55,28 @@ impl Drop for KeepAwake {
 pub struct AppState {
     pub cli: Option<cli::CliPaths>,
     pub stats: Mutex<AppStats>,
+    pub settings: Mutex<Settings>,
+    pub last_updates: Mutex<Vec<UpdateItem>>,
+    window: Mutex<Option<WindowPlacement>>,
+    last_window_save: AtomicU64,
     pub last_apps: Mutex<Vec<UninstallApp>>,
     /// Apps whose uninstaller was started but that are still present in the
     /// list. They only count once a later refresh can no longer find them.
     pending_uninstalls: Mutex<Vec<(String, String)>>,
+    pub analyze_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub clean_preview_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub clean_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub optimize_cancel: Mutex<Option<watch::Sender<bool>>>,
+    pub upgrade_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub status_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub gpu_cancel: Mutex<Option<watch::Sender<bool>>>,
+    /// How many visible surfaces currently want live status sampling.
+    status_refs: AtomicUsize,
+    /// Bumped on every acquire so a pending delayed stop can be cancelled.
+    status_epoch: AtomicU64,
+    status_running: AtomicBool,
+    /// 0 = unknown, 1 = GPU sampling supported, 2 = no supported GPU.
+    gpu_state: AtomicU8,
     pub tasks: Arc<task::TaskManager>,
     preview_seq: AtomicU64,
     pub quitting: AtomicBool,
@@ -63,17 +85,27 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(app: &AppHandle) -> Self {
-        let stats = load_stats(app);
+        let (stats, settings, window) = load_state(app);
         Self {
             cli: cli::discover(app),
             stats: Mutex::new(stats),
+            settings: Mutex::new(settings),
+            last_updates: Mutex::new(Vec::new()),
+            window: Mutex::new(window),
+            last_window_save: AtomicU64::new(0),
             last_apps: Mutex::new(Vec::new()),
             pending_uninstalls: Mutex::new(Vec::new()),
+            analyze_cancel: Mutex::new(None),
             clean_preview_cancel: Mutex::new(None),
             clean_cancel: Mutex::new(None),
             optimize_cancel: Mutex::new(None),
+            upgrade_cancel: Mutex::new(None),
             status_cancel: Mutex::new(None),
             gpu_cancel: Mutex::new(None),
+            status_refs: AtomicUsize::new(0),
+            status_epoch: AtomicU64::new(0),
+            status_running: AtomicBool::new(false),
+            gpu_state: AtomicU8::new(0),
             tasks: Arc::new(task::TaskManager::new()),
             preview_seq: AtomicU64::new(0),
             quitting: AtomicBool::new(false),
@@ -90,6 +122,108 @@ impl AppState {
 
     pub fn next_preview_id(&self) -> u64 {
         self.preview_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
+            .lock()
+            .map(|settings| settings.clone())
+            .unwrap_or_default()
+    }
+
+    /// Persist settings together with the current stats so neither save
+    /// overwrites the other. Returns the sanitized settings actually stored.
+    pub fn save_settings(&self, app: &AppHandle, settings: Settings) -> Settings {
+        let settings = settings.sanitized();
+        if let Ok(mut guard) = self.settings.lock() {
+            *guard = settings.clone();
+        }
+        let stats = self
+            .stats
+            .lock()
+            .map(|stats| stats.clone())
+            .unwrap_or_default();
+        save_state(app, &stats, &settings, &self.window_placement());
+        let _ = app.emit("settings:updated", &settings);
+        settings
+    }
+
+    pub fn window_placement(&self) -> Option<WindowPlacement> {
+        self.window.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Remember the main window geometry. Moves and resizes fire often while
+    /// dragging, so non-forced saves are limited to one per second.
+    pub fn save_window(&self, app: &AppHandle, placement: WindowPlacement, force: bool) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        let last = self.last_window_save.load(Ordering::Relaxed);
+        if !force && now.saturating_sub(last) < 1_000 {
+            return;
+        }
+        self.last_window_save.store(now, Ordering::Relaxed);
+        if let Ok(mut guard) = self.window.lock() {
+            *guard = Some(placement.clone());
+        }
+        let stats = self
+            .stats
+            .lock()
+            .map(|stats| stats.clone())
+            .unwrap_or_default();
+        save_state(app, &stats, &self.settings(), &Some(placement));
+    }
+
+    /// Register a visible surface that needs live status samples. Returns the
+    /// new reference count.
+    pub fn acquire_status(&self) -> usize {
+        self.status_epoch.fetch_add(1, Ordering::SeqCst);
+        self.status_refs.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Unregister a surface. Returns the remaining reference count.
+    pub fn release_status(&self) -> usize {
+        let mut current = self.status_refs.load(Ordering::SeqCst);
+        loop {
+            if current == 0 {
+                return 0;
+            }
+            match self.status_refs.compare_exchange(
+                current,
+                current - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return current - 1,
+                Err(next) => current = next,
+            }
+        }
+    }
+
+    pub fn status_refs(&self) -> usize {
+        self.status_refs.load(Ordering::SeqCst)
+    }
+
+    pub fn status_epoch(&self) -> u64 {
+        self.status_epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn status_running(&self) -> bool {
+        self.status_running.load(Ordering::SeqCst)
+    }
+
+    pub fn set_status_running(&self, running: bool) {
+        self.status_running.store(running, Ordering::SeqCst);
+    }
+
+    /// 0 = unknown, 1 = supported, 2 = unsupported. Probed once per app run.
+    pub fn gpu_state(&self) -> u8 {
+        self.gpu_state.load(Ordering::SeqCst)
+    }
+
+    pub fn set_gpu_state(&self, state: u8) {
+        self.gpu_state.store(state, Ordering::SeqCst);
     }
 
     pub fn set_quitting(&self) {
@@ -181,12 +315,12 @@ impl AppState {
         let snapshot = match self.stats.lock() {
             Ok(mut stats) => {
                 update(&mut stats);
-                save_stats(app, &stats);
                 Some(stats.clone())
             }
             Err(_) => None,
         };
         if let Some(stats) = snapshot {
+            save_state(app, &stats, &self.settings(), &self.window_placement());
             let _ = app.emit("stats:updated", stats);
         }
     }
@@ -264,25 +398,33 @@ fn legacy_stats_path(app: &AppHandle) -> Option<PathBuf> {
     )
 }
 
-fn load_stats(app: &AppHandle) -> AppStats {
+fn load_state(app: &AppHandle) -> (AppStats, Settings, Option<WindowPlacement>) {
     let text = std::fs::read_to_string(stats_path(app))
         .ok()
         .or_else(|| legacy_stats_path(app).and_then(|path| std::fs::read_to_string(path).ok()));
     let Some(text) = text else {
-        return AppStats::default();
+        return (AppStats::default(), Settings::default(), None);
     };
     serde_json::from_str::<StateFile>(&text)
-        .map(|file| file.stats)
+        .map(|file| (file.stats, file.settings.sanitized(), file.window))
         .unwrap_or_default()
 }
 
-fn save_stats(app: &AppHandle, stats: &AppStats) {
+fn save_state(
+    app: &AppHandle,
+    stats: &AppStats,
+    settings: &Settings,
+    window: &Option<WindowPlacement>,
+) {
     let path = stats_path(app);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let file = StateFile {
+        version: STATE_VERSION,
         stats: stats.clone(),
+        settings: settings.clone(),
+        window: window.clone(),
     };
     if let Ok(text) = serde_json::to_string_pretty(&file) {
         let _ = std::fs::write(path, text);

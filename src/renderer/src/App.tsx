@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { TabKey } from '@shared/types'
 import { Modal } from './components/Modal'
+import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { Titlebar } from './components/Titlebar'
 import { Nav } from './components/Nav'
 import { Toaster } from './lib/toast'
@@ -15,16 +16,34 @@ const TABS: TabKey[] = ['clean', 'software', 'optimize', 'analyze', 'status']
 const TASK_LABELS: Record<string, string> = {
   clean: '清理',
   optimize: '优化',
-  preview: '扫描'
+  preview: '扫描',
+  upgrade: '升级'
 }
 
 export default function App(): JSX.Element {
   const [tab, setTab] = useState<TabKey>('clean')
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set(['clean']))
   const [quitKind, setQuitKind] = useState<string | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
 
   useEffect(() => {
     return window.sweep.app.onQuitRequested((kind) => setQuitKind(kind))
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    window.sweep.settings
+      .get()
+      .then((settings) => {
+        if (cancelled || settings.onboarded) return
+        setSettingsTab('permissions')
+        setSettingsOpen(true)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const quitNow = async (): Promise<void> => {
@@ -46,6 +65,12 @@ export default function App(): JSX.Element {
   }, [])
 
   useEffect(() => {
+    return window.sweep.tray.onNavigate((next) => {
+      if ((TABS as string[]).includes(next)) select(next as TabKey)
+    })
+  }, [select])
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (!event.ctrlKey || event.altKey || event.metaKey) return
       const index = Number.parseInt(event.key, 10)
@@ -60,7 +85,12 @@ export default function App(): JSX.Element {
 
   return (
     <div className="app" data-tab={tab}>
-      <Titlebar />
+      <Titlebar
+        onOpenSettings={() => {
+          setSettingsTab('general')
+          setSettingsOpen(true)
+        }}
+      />
       <Nav active={tab} onChange={select} />
       <main className="screens">
         <section className={`screen ${tab === 'clean' ? 'active' : ''}`} aria-hidden={tab !== 'clean'}>
@@ -103,6 +133,11 @@ export default function App(): JSX.Element {
           </div>
         </Modal>
       ) : null}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+      />
       <Toaster />
     </div>
   )

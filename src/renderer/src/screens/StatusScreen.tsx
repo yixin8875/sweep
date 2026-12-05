@@ -10,7 +10,8 @@ import {
   formatUptime,
   healthLabel,
   pressureLabel,
-  shortCpuModel
+  shortCpuModel,
+  smartLabel
 } from '../lib/format'
 import { toast } from '../lib/toast'
 
@@ -117,13 +118,14 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   const [snapshot, setSnapshot] = useState<StatusSnapshot | null>(null)
   const [hardware, setHardware] = useState<HardwareExtra | null>(null)
   const [gpuUsage, setGpuUsage] = useState<number | null>(null)
+  const [gpuSupported, setGpuSupported] = useState<boolean | null>(null)
   const [gpuHistory, setGpuHistory] = useState<number[]>([])
   const [diskHistory, setDiskHistory] = useState<number[]>([])
   const [icons, setIcons] = useState<Record<string, string | null>>({})
   const [error, setError] = useState<string | null>(null)
   const [killTarget, setKillTarget] = useState<{ pid: number; name: string } | null>(null)
   const [killing, setKilling] = useState(false)
-  const started = useRef(false)
+  const hardwareLoaded = useRef(false)
   const iconsRef = useRef<Record<string, string | null>>({})
   const requested = useRef<Set<number>>(new Set())
 
@@ -137,6 +139,12 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
       ])
     })
     const offGpu = window.sweep.status.onGpu((sample) => {
+      if (sample.supported === false) {
+        setGpuSupported(false)
+        setGpuUsage(null)
+        return
+      }
+      if (sample.supported === true) setGpuSupported(true)
       if (sample.usage == null) return
       setGpuUsage(sample.usage)
       setGpuHistory((history) => [...history.slice(-59), sample.usage ?? 0])
@@ -150,9 +158,16 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   }, [])
 
   useEffect(() => {
-    if (!active || started.current) return
-    started.current = true
+    if (!active) return
     void window.sweep.status.start()
+    return () => {
+      void window.sweep.status.stop()
+    }
+  }, [active])
+
+  useEffect(() => {
+    if (!active || hardwareLoaded.current) return
+    hardwareLoaded.current = true
     void window.sweep.status.hardware().then(setHardware).catch(() => undefined)
   }, [active])
 
@@ -199,6 +214,8 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   const writeRate = snapshot?.disk_io?.write_rate ?? 0
   const ioRate = readRate + writeRate
   const gpuValue = gpuUsage ?? hardware?.gpuUsage ?? 0
+  const gpuKnown = gpuUsage != null || hardware?.gpuUsage != null
+  const gpuUnsupported = gpuSupported === false
   const gpuName = hardware?.gpuName ?? 'GPU'
   const cpuClock = hardware?.cpuClockGHz ? `${Number(hardware.cpuClockGHz.toFixed(2))} GHz` : ''
   const battery = snapshot?.batteries?.[0] ?? null
@@ -229,6 +246,7 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   const netHistory = rxHistory.length > 0 ? rxHistory : [0, netRx]
   const upHistory = txHistory.length > 0 ? txHistory : [0, netTx]
   const cores = snapshot?.cpu?.per_core ?? []
+  const diskSmart = primaryDisk ? smartLabel(primaryDisk.smart_status) : ''
   const topProcs = snapshot?.top_processes?.slice(0, 8) ?? []
   const loadLabel = (percent: number): string =>
     percent >= 70 ? '高负载' : percent >= 35 ? '中等负载' : '低负载'
@@ -248,12 +266,19 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   }
 
   if (error && !snapshot) {
+    const samplingOff = error.includes('采样已关闭')
     return (
       <div className="status-screen">
         <div className="status-error">
-          无法读取状态数据：{error}
-          <br />
-          请确认 resources/mole-cli 中包含 bin/status.exe，或重新运行 npm run dev。
+          {samplingOff ? (
+            '状态采样已关闭，可在“设置 → 常规”中重新开启。'
+          ) : (
+            <>
+              无法读取状态数据：{error}
+              <br />
+              请确认 resources/mole-cli 中包含 bin/status.exe，或重新运行 npm run dev。
+            </>
+          )}
         </div>
       </div>
     )
@@ -297,8 +322,15 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
           <div className="card-visual">
             <CoreBars cores={cores.length > 0 ? cores : [snapshot?.cpu.usage ?? 0]} />
           </div>
-          <div className="card-foot">
-            {snapshot ? `${loadLabel(snapshot.cpu.usage)} · ${snapshot.cpu.core_count} 核` : '等待采集…'}
+          <div
+            className="card-foot"
+            title={snapshot?.cpu.per_core_estimated ? '系统未提供完整单核数据，单核占用为估算值。' : undefined}
+          >
+            {snapshot
+              ? `${loadLabel(snapshot.cpu.usage)} · ${snapshot.cpu.core_count} 核${
+                  snapshot.cpu.per_core_estimated ? ' · 单核占用为估算' : ''
+                }`
+              : '等待采集…'}
           </div>
         </div>
 
@@ -309,23 +341,29 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
             <span className="badge">{gpuName}</span>
           </div>
           <div className="card-value">
-            {gpuUsage == null && !hardware?.gpuName ? '—' : formatPercent(gpuValue)}
-            <span className="unit">%</span>
+            {gpuUnsupported || !gpuKnown ? '—' : formatPercent(gpuValue)}
+            {!gpuUnsupported && gpuKnown ? <span className="unit">%</span> : null}
           </div>
           <div className="card-visual">
-            <Sparkline
-              data={gpuHistory.length > 1 ? gpuHistory : [0, gpuValue]}
-              color="#d8c47a"
-              fill={false}
-              height={40}
-            />
+            {gpuKnown ? (
+              <Sparkline
+                data={gpuHistory.length > 1 ? gpuHistory : [0, gpuValue]}
+                color="#d8c47a"
+                fill={false}
+                height={40}
+              />
+            ) : null}
           </div>
           <div className="card-foot">
-            {hardware?.gpuMemoryTotalMB
-              ? `${loadLabel(gpuValue)} · 显存 ${Math.round(
-                  (hardware.gpuMemoryUsedMB ?? 0) / 1024
-                )} / ${Math.round(hardware.gpuMemoryTotalMB / 1024)} GB`
-              : `${loadLabel(gpuValue)} · ${gpuName}`}
+            {gpuUnsupported
+              ? '未检测到受支持的 GPU'
+              : !gpuKnown
+                ? '等待 GPU 数据…'
+                : hardware?.gpuMemoryTotalMB
+                  ? `${loadLabel(gpuValue)} · 显存 ${Math.round(
+                      (hardware.gpuMemoryUsedMB ?? 0) / 1024
+                    )} / ${Math.round(hardware.gpuMemoryTotalMB / 1024)} GB`
+                  : `${loadLabel(gpuValue)} · ${gpuName}`}
           </div>
         </div>
 
@@ -386,7 +424,9 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
           </div>
           <div className="card-foot">
             {primaryDisk
-              ? `已用 ${formatBytes(primaryDisk.used)} · ${Math.round(primaryDisk.used_percent)}%`
+              ? `已用 ${formatBytes(primaryDisk.used)} · ${Math.round(primaryDisk.used_percent)}%${
+                  diskSmart ? ` · ${diskSmart}` : ''
+                }`
               : '等待采集…'}
           </div>
         </div>

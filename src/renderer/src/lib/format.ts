@@ -80,3 +80,13 @@ export function pressureLabel(percent: number): string {
   if (percent >= 70) return '压力偏高'
   return '压力正常'
 }
+
+/** Turn the CLI's SMART string into a short, user-facing label. */
+export function smartLabel(status: string | null | undefined): string {
+  const raw = (status ?? '').trim()
+  if (!raw || raw === '—' || raw === '-') return ''
+  const value = raw.toLowerCase()
+  if (/(fail|bad|critical|警告|异常)/.test(value)) return 'SMART 预警'
+  if (/(ok|good|verified|healthy|normal|pass|正常)/.test(value)) return 'SMART 正常'
+  return `SMART ${raw}`
+}

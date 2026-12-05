@@ -78,6 +78,7 @@ pub fn create_tray_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow
     window.on_window_event(move |event| {
         if let WindowEvent::Focused(false) = event {
             let _ = handle.hide();
+            let _ = handle.app_handle().emit("tray:hidden", ());
         }
     });
     Ok(window)
@@ -93,6 +94,7 @@ pub fn toggle_tray(app: &AppHandle) {
     };
     if window.is_visible().unwrap_or(false) {
         let _ = window.hide();
+        let _ = app.emit("tray:hidden", ());
         return;
     }
     position_tray(&window);
@@ -147,7 +149,10 @@ pub fn request_quit(app: &AppHandle) {
 
 pub fn hide_tray(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("tray") {
-        let _ = window.hide();
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+            let _ = app.emit("tray:hidden", ());
+        }
     }
 }
 

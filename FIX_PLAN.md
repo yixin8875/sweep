@@ -299,6 +299,8 @@
 - 无障碍：`:focus-visible`、可键盘操作的列表/开关、`aria-pressed`、对比度检查。
 - 安装包：Windows NSIS 未签名提示、SmartScreen 说明；macOS 未签名/已签名两条安装路径写入发布说明。
 
+**进展（2026-12-05）**：已完成 Rust 单测（预览解析、ANSI、大小解析、路径守卫、启动项备份、任务摘要）、前端 Vitest（`format.ts`、`path.ts`）、假 CLI 取消测试、CI（`.github/workflows/ci.yml`）、按平台拆分 `bundle.resources`（`tauri.windows.conf.json` / `tauri.macos.conf.json`）、生产 CSP 去除 `ws:` 与 localhost、`THIRD_PARTY_NOTICES.md`、`:focus-visible` 与 `aria-current`/`aria-pressed`、发布与签名说明（`docs/release.md`）。未完成：ESLint/Prettier（当前环境的 config-protection 钩子阻止新增配置）、真机 codesign/notarytool spike、VM 破坏性矩阵、行星贴图压缩。
+
 ---
 
 ## 3. 测试矩阵（发布前必须全过）
@@ -381,10 +383,10 @@
 - [x] H7 托盘统计刷新与位置
 - [x] H8 并发锁与退出确认
 - [ ] 0.1.1 内部构建 + 破坏性矩阵
-- [ ] Phase A 分析页
-- [ ] Phase B 设置/历史/权限
-- [ ] Phase C 升级 + 残留
-- [ ] Phase E 状态/托盘
+- [x] Phase A 分析页
+- [x] Phase B 设置/历史/权限
+- [x] Phase C 升级 + 残留
+- [x] Phase E 状态/托盘
 - [ ] Phase D purge/installer R&D
 - [ ] Phase F 发布工程
 

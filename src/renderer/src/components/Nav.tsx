@@ -33,6 +33,7 @@ export function Nav({ active, onChange }: NavProps): JSX.Element {
             className={isActive ? 'nav-tab active' : 'nav-tab'}
             onClick={() => onChange(tab.key)}
             title={`Ctrl+${index + 1}`}
+            aria-current={isActive ? 'page' : undefined}
           >
             {isActive && <span className="nav-pill" />}
             <span className="nav-label">{tab.label}</span>

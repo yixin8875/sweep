@@ -1,7 +1,22 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { SweepApi } from '@shared/api'
-import type { AppStats, CleanPreview, OutputEvent, StatusSnapshot, TaskResult, TaskState } from '@shared/types'
+import type {
+  AppStats,
+  CleanPreview,
+  DiagnosticsInfo,
+  HistoryPayload,
+  LeftoverPayload,
+  OutputEvent,
+  PermissionsInfo,
+  Settings,
+  StatusSnapshot,
+  TaskResult,
+  TaskState,
+  UpgradePayload,
+  UpgradeProgress,
+  WhitelistData
+} from '@shared/types'
 
 type Unlisten = () => void
 
@@ -34,6 +49,7 @@ const api: SweepApi = {
   },
   app: {
     cliInfo: () => invoke('app_cli_info'),
+    platform: () => invoke<string>('app_platform'),
     openExternal: async (url) => {
       await invoke('app_open_external', { url })
     },
@@ -45,7 +61,32 @@ const api: SweepApi = {
       listenEvent<{ kind?: string }>('app:quit-requested', (payload) => cb(payload.kind ?? 'task')),
     quit: async () => {
       await invoke('app_quit')
-    }
+    },
+    permissions: () => invoke<PermissionsInfo>('app_permissions'),
+    openPrivacySettings: async () => {
+      await invoke('app_open_privacy_settings')
+    },
+    diagnostics: () => invoke<DiagnosticsInfo>('app_diagnostics'),
+    exportDiagnostics: () => invoke<string>('app_export_diagnostics'),
+    dataDir: () => invoke<string | null>('app_data_dir'),
+    openDataDir: async () => {
+      await invoke('app_open_data_dir')
+    },
+    pickFolder: () => invoke<string | null>('pick_folder')
+  },
+  settings: {
+    get: () => invoke<Settings>('settings_get'),
+    save: (settings) => invoke<Settings>('settings_save', { settings }),
+    onUpdated: (cb) => listenEvent<Settings>('settings:updated', cb)
+  },
+  whitelist: {
+    get: () => invoke<WhitelistData>('whitelist_get'),
+    add: (entry) => invoke<WhitelistData>('whitelist_add', { entry }),
+    remove: (entry) => invoke<WhitelistData>('whitelist_remove', { entry })
+  },
+  history: {
+    list: (limit) => invoke<HistoryPayload>('app_history', { limit: limit ?? null }),
+    export: (limit) => invoke<string>('app_history_export', { limit: limit ?? null })
   },
   clean: {
     startPreview: () => invoke<number>('clean_preview_start'),
@@ -67,11 +108,19 @@ const api: SweepApi = {
       ),
     uninstall: (id) => invoke('software_uninstall', { id }),
     updates: () => invoke('software_updates'),
+    upgrade: (id) => invoke<UpgradePayload>('software_upgrade', { id }),
+    upgradeAll: (ids) => invoke<UpgradePayload>('software_upgrade_all', { ids }),
+    cancelUpgrade: async () => {
+      await invoke('software_cancel_upgrade')
+    },
+    onUpgrade: (cb) => listenEvent<UpgradeProgress>('software:upgrade', cb),
+    leftovers: (id) => invoke<LeftoverPayload>('software_leftovers', { id }),
+    trashLeftovers: (paths) => invoke('software_trash_leftovers', { paths }),
     startups: () => invoke('software_startups'),
     toggleStartup: (item, enabled) => invoke('software_toggle_startup', { item, enabled })
   },
   optimize: {
-    run: () => invoke<TaskResult>('optimize_run'),
+    run: (runSfc) => invoke<TaskResult>('optimize_run', { runSfc: runSfc ?? null }),
     cancel: async () => {
       await invoke('optimize_cancel')
     },
@@ -81,7 +130,10 @@ const api: SweepApi = {
     onState: (cb) => listenEvent<TaskState>('task:state', cb)
   },
   analyze: {
-    scan: (path) => invoke('analyze_scan', { target: path ?? null }),
+    scan: (path, scanId) => invoke('analyze_scan', { target: path ?? null, scanId: scanId ?? null }),
+    cancel: async () => {
+      await invoke('analyze_cancel')
+    },
     disk: (path) => invoke('analyze_disk', { target: path }),
     trash: (paths) => invoke('analyze_trash', { paths }),
     open: async (path) => {
@@ -104,6 +156,7 @@ const api: SweepApi = {
         usage: number | null
         memoryUsedMB?: number | null
         memoryTotalMB?: number | null
+        supported?: boolean
       }>('status:gpu', cb),
     onError: (cb) => listenEvent<string>('status:error', cb),
     hardware: () => invoke('status_hardware'),
@@ -117,6 +170,7 @@ const api: SweepApi = {
     stats: () => invoke('tray_stats'),
     onStats: (cb) => listenEvent<AppStats>('stats:updated', cb),
     onShown: (cb) => listenEvent<void>('tray:shown', () => cb()),
+    onHidden: (cb) => listenEvent<void>('tray:hidden', () => cb()),
     setKeepAwake: (on) => invoke<boolean>('tray_set_keep_awake', { on }),
     keepAwake: () => invoke<boolean>('tray_keep_awake'),
     startCleanScreen: async () => {
@@ -127,7 +181,11 @@ const api: SweepApi = {
     },
     openMain: async () => {
       await invoke('tray_open_main')
-    }
+    },
+    openClean: async () => {
+      await invoke('tray_open_clean')
+    },
+    onNavigate: (cb) => listenEvent<string>('app:navigate', cb)
   }
 }
 

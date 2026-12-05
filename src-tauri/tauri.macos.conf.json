@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "../resources/mole-cli-macos/": "mole-cli-macos/",
+      "../resources/trayTemplate.png": "trayTemplate.png",
+      "../LICENSE": "LICENSE",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

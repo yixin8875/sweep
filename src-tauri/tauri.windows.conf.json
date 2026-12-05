@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "../resources/mole-cli/": "mole-cli/",
+      "../resources/tray.png": "tray.png",
+      "../LICENSE": "LICENSE",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

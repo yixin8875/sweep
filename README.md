@@ -87,7 +87,9 @@ xattr -dr com.apple.quarantine /Applications/Sweep.app
 | `APPLE_SIGNING_IDENTITY` | 如 `Developer ID Application: Name (TEAMID)` |
 | `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | 公证所需的 Apple ID、App 专用密码与团队 ID |
 
-CI 见 [`.github/workflows/build.yml`](.github/workflows/build.yml)：手动触发或推送 `v*` 标签时，会并行构建 Windows x64、macOS arm64 与 macOS x64 安装包并上传为 Actions artifacts。
+CI 见 [`.github/workflows/build.yml`](.github/workflows/build.yml)：手动触发或推送 `v*` 标签时，会并行构建 Windows x64、macOS arm64 与 macOS x64 安装包并上传为 Actions artifacts；[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在每次推送与 PR 上运行前端测试、类型检查与 Rust 测试。
+
+签名、公证、SmartScreen 与未签名安装路径的完整步骤见 [`docs/release.md`](docs/release.md)。内置 Mole CLI 的版本、GPLv3 来源与源码获取方式见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ### Windows 打包提示
 
