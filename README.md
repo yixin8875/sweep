@@ -48,8 +48,8 @@ npm run dev
 npm run build          # 类型检查 + 构建前端到 dist-renderer/
 npm run dist           # 构建当前平台安装包
 npm run dist:win       # Windows NSIS
-npm run dist:mac       # 当前 Mac 架构的 DMG
-npm run dist:mac:universal  # Intel + Apple Silicon 通用 DMG
+npm run dist:mac       # 当前 Mac 架构的 .app + DMG（含更新器 .app.tar.gz）
+npm run dist:mac:universal  # Intel + Apple Silicon 通用 .app + DMG
 ```
 
 `tauri build` 会生成更新签名产物，因此本地打包前需要设置更新私钥（私钥由 `tauri signer generate` 生成，放在仓库之外）：
@@ -65,8 +65,9 @@ GitHub Actions 使用仓库 Secrets 中的同名变量；完整发版步骤见 [
 
 ```
 src-tauri/target/release/bundle/nsis/     # Windows 安装包
+src-tauri/target/release/bundle/macos/    # macOS .app 与 .app.tar.gz（更新器）
 src-tauri/target/release/bundle/dmg/      # macOS DMG（未指定 --target 时）
-src-tauri/target/<triple>/release/bundle/dmg/
+src-tauri/target/<triple>/release/bundle/
 ```
 
 ### macOS 权限说明

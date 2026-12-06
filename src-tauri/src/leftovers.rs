@@ -87,7 +87,9 @@ fn push_candidate(
         return;
     }
     let text = path.to_string_lossy().into_owned();
-    let trashable = paths::is_trashable_path(&text).is_ok();
+    // Leftover cleanup may include reviewed per-machine folders such as
+    // `C:\ProgramData\<app>`; the trash command re-checks the scan allowlist.
+    let trashable = paths::is_trashable_leftover_path(&text).is_ok();
     output.push(LeftoverItem {
         path: text,
         size_bytes: if metadata.is_file() {

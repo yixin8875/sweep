@@ -7,12 +7,14 @@ on every push and pull request.
 
 ## Version checklist
 
-Update all four places before tagging:
+Update all five places before tagging:
 
 1. `package.json` → `version`
 2. `package-lock.json` → root `version` (run `npm install --package-lock-only`)
 3. `src-tauri/Cargo.toml` → `version`
-4. `src-tauri/tauri.conf.json` → `version`
+4. `src-tauri/Cargo.lock` → the `sweep` package entry (refreshed by the next
+   `cargo check`)
+5. `src-tauri/tauri.conf.json` → `version`
 
 Then run:
 
@@ -60,8 +62,12 @@ Add these repository secrets (Settings → Secrets and variables → Actions):
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | key password; leave unset/empty if the key has none |
 
 The tag workflow builds with `bundle.createUpdaterArtifacts: true`, uploads the
-installers plus `.sig` files, and attaches `latest.json` to a **published**
-GitHub Release. Draft releases are ignored by `/releases/latest/`.
+installers plus `.sig` files, runs `scripts/verify-updater-signature.mjs`, and
+only then undrafts the GitHub Release. Draft releases are ignored by
+`/releases/latest/`, so a build that fails verification never becomes visible to
+the updater. Signing secrets are passed only to the build step; earlier install
+steps and third-party actions do not receive them, and every action is pinned
+to a commit SHA.
 
 ### Local release builds
 
@@ -72,14 +78,22 @@ $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\sweep.key" -Raw
 npm run dist:win
 ```
 
+On a Mac, `npm run dist:mac` builds both the `.app` and the DMG, which is what
+produces the `.app.tar.gz` updater artifact and its `.sig`. Use
+`npm run dist:mac:universal` for a universal build. Fix the bundled CLI
+permissions before signing (see the README) so signing does not cover a bundle
+that later changes on first launch.
+
 ### Publishing an update
 
 1. Bump the version in `package.json`, `package-lock.json`,
-   `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
+   `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and
+   `src-tauri/tauri.conf.json`.
 2. Run the checks in the version checklist below.
 3. Commit, tag (for example `v0.1.2`), and push the tag.
-4. Wait for the three matrix builds to finish and confirm the GitHub Release
-   contains `latest.json` and the platform `.sig` assets.
+4. Wait for the three matrix builds to verify their signatures. The separate
+   `publish` job then undrafts the release; confirm it contains `latest.json`,
+   the installers, and the platform `.sig` assets.
 5. An installed older version checks five seconds after launch when
    “启动时自动检查更新” is enabled, or immediately from Settings → About →
    “检查更新”. The dialog downloads, verifies the signature, installs, and

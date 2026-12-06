@@ -229,7 +229,74 @@ pub fn is_viewable_path(target: &str) -> bool {
     !target.trim().is_empty() && Path::new(target).exists()
 }
 
+/// `analyze_open` hands the path to the desktop's default handler. A file the
+/// renderer names directly must not be a program, script, shortcut or bundle,
+/// or opening a "result" would execute it.
+pub fn is_openable_path(target: &str) -> bool {
+    is_viewable_path(target) && !is_executable_path(target)
+}
+
+fn is_executable_path(target: &str) -> bool {
+    let Some(extension) = Path::new(target).extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "exe"
+            | "com"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "psm1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "hta"
+            | "msi"
+            | "msp"
+            | "msc"
+            | "cpl"
+            | "scr"
+            | "pif"
+            | "reg"
+            | "lnk"
+            | "url"
+            | "app"
+            | "command"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "pkg"
+            | "dmg"
+            | "jar"
+    )
+}
+
 pub fn is_trashable_path(target: &str) -> Result<(), String> {
+    trashable_against(target, &protected_roots())
+}
+
+/// Leftover cleanup is gated by an allowlist of paths returned by the current
+/// scan. Because the user explicitly reviews each one, shared per-machine
+/// data folders such as `C:\ProgramData\<app>` may be cleaned; the
+/// `ProgramData` root itself stays protected.
+pub fn is_trashable_leftover_path(target: &str) -> Result<(), String> {
+    let mut roots = protected_roots();
+    #[cfg(windows)]
+    if let Ok(value) = std::env::var("ProgramData") {
+        if !value.trim().is_empty() {
+            let programdata = resolve(Path::new(&value));
+            roots.system.retain(|root| root != &programdata);
+            roots.exact.push(programdata);
+        }
+    }
+    trashable_against(target, &roots)
+}
+
+fn trashable_against(target: &str, roots: &ProtectedRoots) -> Result<(), String> {
     if target.trim().is_empty() {
         return Err("路径为空".to_string());
     }
@@ -238,7 +305,7 @@ pub fn is_trashable_path(target: &str) -> Result<(), String> {
         return Err("路径不存在".to_string());
     }
     let canonical = resolve(path);
-    classify_path(&canonical, &protected_roots())
+    classify_path(&canonical, roots)
 }
 
 #[cfg(test)]
@@ -417,6 +484,31 @@ mod tests {
     #[test]
     fn blocks_root() {
         assert!(classify_path(Path::new("/"), &mac_roots()).is_err());
+    }
+
+    #[test]
+    fn refuses_to_open_programs_and_shortcuts() {
+        for name in [
+            "app.exe",
+            "setup.msi",
+            "run.CMD",
+            "open.command",
+            "Tool.app",
+            "link.lnk",
+            "web.url",
+            "script.ps1",
+        ] {
+            assert!(is_executable_path(name), "{name} should be blocked");
+        }
+        for name in [
+            "notes.txt",
+            "photo.png",
+            "folder",
+            "archive.zip",
+            "video.mp4",
+        ] {
+            assert!(!is_executable_path(name), "{name} should be openable");
+        }
     }
 
     #[test]

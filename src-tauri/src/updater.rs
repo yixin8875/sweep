@@ -100,7 +100,12 @@ pub async fn app_update_install(app: AppHandle) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         app.restart();
         #[cfg(not(target_os = "macos"))]
-        return Ok(());
+        {
+            // Windows continues running after staging the update. Release the
+            // guard so a later "install update" call is not rejected forever.
+            UPDATING.store(false, Ordering::SeqCst);
+            return Ok(());
+        }
     }
 
     UPDATING.store(false, Ordering::SeqCst);

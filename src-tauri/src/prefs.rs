@@ -132,7 +132,8 @@ fn add_whitelist_entry_at(path: &Path, entry: &str) -> Result<(), String> {
     }
     text.push_str(entry);
     text.push('\n');
-    std::fs::write(path, text).map_err(|error| format!("无法写入白名单: {error}"))
+    crate::state::write_atomic(path, text.as_bytes())
+        .map_err(|error| format!("无法写入白名单: {error}"))
 }
 
 fn remove_whitelist_entry_at(path: &Path, entry: &str) -> Result<(), String> {
@@ -149,7 +150,8 @@ fn remove_whitelist_entry_at(path: &Path, entry: &str) -> Result<(), String> {
         }
         kept.push_str(line);
     }
-    std::fs::write(path, kept).map_err(|error| format!("无法写入白名单: {error}"))
+    crate::state::write_atomic(path, kept.as_bytes())
+        .map_err(|error| format!("无法写入白名单: {error}"))
 }
 
 #[cfg(test)]

@@ -202,7 +202,7 @@ pub async fn kill_child_tree(child: &mut Child) {
             .status();
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     if let Some(pid) = pid {
         unsafe {
             libc::kill(-(pid as i32), libc::SIGTERM);
@@ -212,7 +212,7 @@ pub async fn kill_child_tree(child: &mut Child) {
     let _ = child.kill().await;
     let _ = child.wait().await;
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     if let Some(pid) = pid {
         unsafe {
             libc::kill(-(pid as i32), libc::SIGKILL);

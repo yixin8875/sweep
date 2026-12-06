@@ -16,6 +16,30 @@ use tauri::{Emitter, Manager, WindowEvent};
 use state::AppState;
 use types::WindowPlacement;
 
+/// A saved position is only reused when part of the window would land on a
+/// currently attached monitor. Otherwise a disconnected display could hide the
+/// whole window off-screen.
+fn placement_is_reachable(window: &tauri::WebviewWindow, placement: &WindowPlacement) -> bool {
+    let Ok(monitors) = window.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    let x = i64::from(placement.x);
+    let y = i64::from(placement.y);
+    monitors.iter().any(|monitor| {
+        let position = monitor.position();
+        let size = monitor.size();
+        let left = i64::from(position.x);
+        let top = i64::from(position.y);
+        let right = left + i64::from(size.width);
+        let bottom = top + i64::from(size.height);
+        // Require a draggable strip of the title bar to remain visible.
+        x + 120 > left && x < right - 80 && y + 40 > top && y < bottom - 20
+    })
+}
+
 fn remember_window(window: &tauri::Window, force: bool) {
     if window.is_minimized().unwrap_or(false) {
         return;
@@ -55,13 +79,13 @@ pub fn run() {
             let placement = app.state::<AppState>().window_placement();
             if let Some(main) = app.get_webview_window("main") {
                 match placement {
-                    Some(placement) => {
+                    Some(placement) if placement_is_reachable(&main, &placement) => {
                         let _ = main
                             .set_position(tauri::PhysicalPosition::new(placement.x, placement.y));
                         let _ = main
                             .set_size(tauri::PhysicalSize::new(placement.width, placement.height));
                     }
-                    None => {
+                    _ => {
                         let _ = main.center();
                     }
                 }

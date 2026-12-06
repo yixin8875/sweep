@@ -754,6 +754,24 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
+.uninstall-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.uninstall-state.done {
+  color: #7fd49a;
+}
+
+.uninstall-state.wait {
+  color: #d9c48a;
+}
+
+.uninstall-state.error {
+  color: #ff9b8f;
+}
+
 .log-view {
   max-height: 46vh;
   overflow: auto;
@@ -923,6 +941,15 @@ input {
 
 .sw-row.selected {
   background: rgba(255, 255, 255, 0.055);
+}
+
+.sw-row.pending {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.sw-row.pending:hover {
+  background: transparent;
 }
 
 .sw-row.update {

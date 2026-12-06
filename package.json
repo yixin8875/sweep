@@ -1,6 +1,6 @@
 {
   "name": "sweep-desktop",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Sweep — a desktop cleaner for Windows and macOS, powered by the open-source Mole CLI",
   "author": "local",
   "license": "MIT",
@@ -15,8 +15,8 @@
     "tauri": "tauri",
     "dist": "tauri build",
     "dist:win": "tauri build --bundles nsis",
-    "dist:mac": "tauri build --bundles dmg",
-    "dist:mac:universal": "tauri build --target universal-apple-darwin --bundles dmg"
+    "dist:mac": "tauri build --bundles app,dmg",
+    "dist:mac:universal": "tauri build --target universal-apple-darwin --bundles app,dmg"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
