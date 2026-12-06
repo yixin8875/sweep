@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CleanPreview } from '@shared/types'
+import type { CleanPreview, TaskResult } from '@shared/types'
 import { Modal } from '../components/Modal'
 import { Planet } from '../components/Planet'
 import { formatBytes } from '../lib/format'
@@ -9,31 +9,74 @@ interface CleanScreenProps {
   active: boolean
 }
 
+function statusTitle(result: TaskResult | null, cleaning: boolean): string {
+  if (cleaning) return '正在清理'
+  if (!result) return '清理结束'
+  switch (result.status) {
+    case 'completed':
+      return '清理完成'
+    case 'cancelled':
+      return '清理已停止'
+    case 'timeout':
+      return '清理超时'
+    default:
+      return '清理未完成'
+  }
+}
+
+function statusNote(result: TaskResult | null, cleaning: boolean): string {
+  if (cleaning) return '正在执行 mo clean，输出如下'
+  if (!result) return ''
+  if (result.status === 'completed') {
+    return `${formatBytes(result.freedBytes)} 已释放${result.summary ? ` · ${result.summary}` : ''}`
+  }
+  return result.error ?? '请查看输出末尾的错误信息'
+}
+
 export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
   const [preview, setPreview] = useState<CleanPreview | null>(null)
   const [scanning, setScanning] = useState(false)
   const [cleaning, setCleaning] = useState(false)
   const [showResult, setShowResult] = useState(false)
+  const [showLog, setShowLog] = useState(false)
+  const [lines, setLines] = useState<string[]>([])
+  const [result, setResult] = useState<TaskResult | null>(null)
+  const runId = useRef(-1)
   const started = useRef(false)
+  const logRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     return window.sweep.clean.onPreview((next) => {
+      if (next.runId !== runId.current) return
       setPreview(next)
       if (next.done) setScanning(false)
       if (next.error) {
         setScanning(false)
-        toast(next.error)
+        if (!next.error.includes('已取消')) toast(next.error)
       }
     })
   }, [])
 
+  useEffect(() => {
+    return window.sweep.clean.onOutput((event) => {
+      setLines((current) => [...current.slice(-239), event.line])
+    })
+  }, [])
+
+  useEffect(() => {
+    const element = logRef.current
+    if (element) element.scrollTop = element.scrollHeight
+  }, [lines])
+
   const scan = useCallback(async () => {
+    runId.current = -1
     setPreview(null)
     setShowResult(false)
     setScanning(true)
     try {
-      await window.sweep.clean.startPreview()
+      runId.current = await window.sweep.clean.startPreview()
     } catch {
+      runId.current = -1
       setScanning(false)
       toast('无法启动 Mole CLI 扫描，请检查 resources/mole-cli 是否完整')
     }
@@ -46,15 +89,27 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
     }
   }, [active, scan])
 
+  const stopScan = async (): Promise<void> => {
+    await window.sweep.clean.cancelPreview()
+    setScanning(false)
+    toast('已停止扫描')
+  }
+
   const startClean = async (): Promise<void> => {
     setShowResult(false)
+    setLines([])
+    setResult(null)
+    setShowLog(true)
     setCleaning(true)
     try {
-      const result = await window.sweep.clean.run()
-      if (result.ok) toast(`清理完成，释放 ${formatBytes(result.freedBytes)}`)
-      else toast('清理未完成，请查看 Mole CLI 输出')
-    } catch {
-      toast('清理失败')
+      const outcome = await window.sweep.clean.run()
+      setResult(outcome)
+      if (outcome.ok) toast(`清理完成，释放 ${formatBytes(outcome.freedBytes)}`)
+      else if (outcome.status === 'cancelled') toast('已停止清理')
+      else toast(outcome.error ?? '清理未完成，请查看 Mole CLI 输出')
+    } catch (error) {
+      setShowLog(false)
+      toast(String(error) || '清理失败')
     } finally {
       setCleaning(false)
       void scan()
@@ -101,9 +156,14 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
           </button>
         </div>
       ) : scanning ? (
-        <div className="scan-pill">
-          <span className="spinner" />
-          扫描中，请稍候…
+        <div className="stage-actions">
+          <div className="scan-pill" style={{ marginTop: 0 }}>
+            <span className="spinner" />
+            扫描中，请稍候…
+          </div>
+          <button className="ghost-btn" onClick={() => void stopScan()}>
+            停止扫描
+          </button>
         </div>
       ) : (
         <button className="stage-btn" onClick={() => setShowResult(true)} disabled={!ready}>
@@ -119,7 +179,11 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
           footer={
             <>
               <span className="sheet-note">
-                {preview.partial ? '部分目录需要管理员权限，已跳过 · ' : ''}
+                {preview.permissionLimited
+                  ? '部分目录权限不足，已跳过 · '
+                  : preview.partial
+                    ? '扫描仍在进行，数字还会变化 · '
+                    : ''}
                 共 {preview.itemCount} 项
               </span>
               <div className="sheet-actions">
@@ -159,6 +223,48 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
             </div>
           ))}
           {sections.length === 0 ? <div className="sheet-desc">没有发现可清理的项目。</div> : null}
+        </Modal>
+      ) : null}
+
+      {showLog ? (
+        <Modal
+          title={statusTitle(result, cleaning)}
+          desc={statusNote(result, cleaning)}
+          onClose={() => {
+            if (!cleaning) setShowLog(false)
+          }}
+          footer={
+            <>
+              <span className="sheet-note">
+                {result?.outputTail.length
+                  ? `最后 ${result.outputTail.length} 行输出已保留`
+                  : '输出可能包含英文'}
+              </span>
+              <div className="sheet-actions">
+                {cleaning ? (
+                  <button className="btn-quiet" onClick={() => void stopClean()}>
+                    停止
+                  </button>
+                ) : (
+                  <button className="btn-primary" onClick={() => setShowLog(false)}>
+                    完成
+                  </button>
+                )}
+              </div>
+            </>
+          }
+        >
+          <div className="log-view" ref={logRef}>
+            {lines.length === 0 ? (
+              <div className="log-line muted">等待 Mole CLI 输出…</div>
+            ) : (
+              lines.map((line, index) => (
+                <div className="log-line" key={index}>
+                  {line}
+                </div>
+              ))
+            )}
+          </div>
         </Modal>
       ) : null}
     </div>

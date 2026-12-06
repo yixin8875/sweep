@@ -1,6 +1,6 @@
 {
   "name": "sweep-desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Sweep — a desktop cleaner for Windows and macOS, powered by the open-source Mole CLI",
   "author": "local",
   "license": "MIT",
@@ -10,6 +10,8 @@
     "dev:renderer": "vite --config vite.config.ts",
     "build": "tsc --noEmit -p tsconfig.web.json && vite build",
     "build:renderer": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.web.json",
     "tauri": "tauri",
     "dist": "tauri build",
     "dist:win": "tauri build --bundles nsis",
@@ -27,6 +29,7 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.2",
-    "vite": "^5.4.11"
+    "vite": "^5.4.11",
+    "vitest": "^2.1.9"
   }
 }

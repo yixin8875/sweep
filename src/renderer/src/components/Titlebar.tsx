@@ -3,7 +3,11 @@ import { useEffect, useState } from 'react'
 const isMac =
   /Mac OS X|Macintosh/.test(navigator.userAgent) || navigator.platform?.startsWith('Mac') === true
 
-export function Titlebar(): JSX.Element {
+interface TitlebarProps {
+  onOpenSettings?: () => void
+}
+
+export function Titlebar({ onOpenSettings }: TitlebarProps): JSX.Element {
   const [maximized, setMaximized] = useState(false)
 
   useEffect(() => {
@@ -61,6 +65,12 @@ export function Titlebar(): JSX.Element {
           </button>
         </div>
       )}
+      <button className="titlebar-gear" title="设置" onClick={onOpenSettings}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2">
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M8 1.4v1.7M8 12.9v1.7M1.4 8h1.7M12.9 8h1.7M3.3 3.3l1.2 1.2M11.5 11.5l1.2 1.2M12.7 3.3l-1.2 1.2M4.5 11.5l-1.2 1.2" />
+        </svg>
+      </button>
     </div>
   )
 }

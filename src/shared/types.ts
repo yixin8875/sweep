@@ -90,13 +90,75 @@ export interface CleanSection {
 }
 
 export interface CleanPreview {
+  runId: number
   sections: CleanSection[]
   totalBytes: number
   itemCount: number
   freeBytes: number | null
   partial: boolean
+  permissionLimited: boolean
   done: boolean
   error?: string
+}
+
+export type TaskStatus = 'running' | 'completed' | 'cancelled' | 'timeout' | 'failed'
+
+export interface TaskResult {
+  ok: boolean
+  status: TaskStatus
+  exitCode: number | null
+  freedBytes: number
+  summary?: string
+  error?: string
+  outputTail: string[]
+}
+
+export interface TaskState {
+  kind: 'preview' | 'clean' | 'optimize' | 'upgrade'
+  status: TaskStatus
+  error?: string
+}
+
+export interface UpgradeProgress {
+  id: string
+  name: string
+  index: number
+  total: number
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped' | string
+  line?: string
+  message?: string
+  needsRestart: boolean
+}
+
+export interface UpgradeItemResult {
+  id: string
+  name: string
+  ok: boolean
+  status: 'succeeded' | 'failed' | 'cancelled' | 'skipped' | string
+  message?: string
+  needsRestart: boolean
+}
+
+export interface UpgradePayload {
+  ok: boolean
+  cancelled: boolean
+  items: UpgradeItemResult[]
+}
+
+export interface LeftoverItem {
+  path: string
+  sizeBytes: number
+  source: 'file' | 'registry'
+  kind: string
+  confidence: 'high' | 'medium' | string
+  needsAdmin: boolean
+  trashable: boolean
+}
+
+export interface LeftoverPayload {
+  app: string
+  items: LeftoverItem[]
+  registryError?: string
 }
 
 export interface UninstallApp {
@@ -110,6 +172,7 @@ export interface UninstallApp {
   size_bytes: number | null
   icon?: string | null
   uninstallString?: string | null
+  unsupportedReason?: string
 }
 
 export interface AnalyzeEntry {
@@ -125,6 +188,7 @@ export interface AnalyzeEntry {
 
 export interface AnalyzeResult {
   scan_status: string
+  scanId?: number
   path: string
   overview: boolean
   entries: AnalyzeEntry[]
@@ -134,13 +198,18 @@ export interface AnalyzeResult {
 }
 
 export interface StartupItem {
+  id: string
   name: string
   command: string
   source: 'registry' | 'folder' | 'disabled'
+  origin?: 'registry' | 'folder'
   hive?: string
   scope: 'user' | 'system'
   enabled: boolean
+  needs_admin?: boolean
   path?: string
+  backup?: string
+  label?: string
 }
 
 export interface UpdateItem {
@@ -148,6 +217,12 @@ export interface UpdateItem {
   id: string
   current: string
   available: string
+}
+
+export interface UpdatesPayload {
+  items: UpdateItem[]
+  tool: 'winget' | 'brew' | 'missing' | string
+  error?: string
 }
 
 export interface AppStats {
@@ -172,4 +247,93 @@ export interface RunResult {
 export interface OutputEvent {
   stream: 'out' | 'err'
   line: string
+}
+
+export interface CleanOptions {
+  system: boolean
+  gameMedia: boolean
+  gpuShaders: boolean
+}
+
+export interface Settings {
+  clean: CleanOptions
+  sampleInterval: string
+  autostart: boolean
+  notify: boolean
+  sfcPolicy: string
+  language: string
+  onboarded: boolean
+  registryLeftovers: boolean
+  autoCheckUpdates: boolean
+}
+
+export interface UpdateInfo {
+  currentVersion: string
+  version: string
+  date?: string
+  body?: string
+}
+
+export interface UpdateProgress {
+  phase: 'downloading' | 'installing' | string
+  downloaded: number
+  total?: number | null
+}
+
+export interface WhitelistData {
+  path: string
+  entries: string[]
+  exists: boolean
+}
+
+export interface PermissionsInfo {
+  isAdmin: boolean
+  fullDiskAccess: boolean | null
+  cliFound: boolean
+  cliVersion: string | null
+  platform: string
+}
+
+export interface DiagnosticsInfo {
+  appVersion: string
+  platform: string
+  arch: string
+  cli: CliInfo
+  dataDir: string | null
+  logDir: string | null
+  whitelistPath: string
+  settings: Settings
+}
+
+export interface HistoryActionCounts {
+  removed?: number
+  recycled?: number
+  uninstalled?: number
+  skipped?: number
+  failed?: number
+  other?: number
+}
+
+export interface HistorySession {
+  command: string
+  run_id?: string
+  started_at: string
+  operation_count: number
+  actions: HistoryActionCounts
+}
+
+export interface HistoryOperation {
+  timestamp: string
+  command: string
+  run_id?: string
+  action: string
+  path: string
+  detail: string
+}
+
+export interface HistoryPayload {
+  logs?: { operations?: string }
+  limit?: number
+  sessions: HistorySession[]
+  operations: HistoryOperation[]
 }

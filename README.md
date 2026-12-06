@@ -20,12 +20,13 @@ macOS 安装包必须在 macOS 上构建（Apple SDK 与 `codesign` 无法在 Wi
 ## 界面
 
 - **清理** — `mo clean --dry-run` 实时扫描，地球主题，结果按分类列出，确认后执行 `mo clean`
-- **软件** — 已安装应用列表、应用大小排序、多选卸载、更新检查、启动项开关
+- **软件** — 已安装应用列表、应用大小排序、多选卸载、卸载残留清理（缓存 / 配置目录，可选注册表残留）、更新检查、启动项开关
 - **优化** — `mo optimize` 一键优化，实时输出日志
 - **分析** — 磁盘目录树图（treemap）、面包屑钻取、右键打开 / 定位 / 移到回收站
 - **状态** — 健康度、CPU / GPU / 内存 / 电池 / 磁盘 / 网络卡片与高占用进程
 - **托盘面板** — 从系统托盘打开的状态速览，含常亮与清洁屏幕
 - **全屏清洁屏幕** — 纯黑全屏遮罩，点击或按 Esc / 空格退出
+- **自动更新** — 启动时检查 GitHub Releases，签名校验后下载安装并重启；可在设置中关闭自动检查，或在“关于”里手动检查
 
 ## 开发
 
@@ -50,6 +51,15 @@ npm run dist:win       # Windows NSIS
 npm run dist:mac       # 当前 Mac 架构的 DMG
 npm run dist:mac:universal  # Intel + Apple Silicon 通用 DMG
 ```
+
+`tauri build` 会生成更新签名产物，因此本地打包前需要设置更新私钥（私钥由 `tauri signer generate` 生成，放在仓库之外）：
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\sweep.key" -Raw
+npm run dist:win
+```
+
+GitHub Actions 使用仓库 Secrets 中的同名变量；完整发版步骤见 [`docs/release.md`](docs/release.md)。
 
 产物位于：
 
@@ -87,7 +97,9 @@ xattr -dr com.apple.quarantine /Applications/Sweep.app
 | `APPLE_SIGNING_IDENTITY` | 如 `Developer ID Application: Name (TEAMID)` |
 | `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | 公证所需的 Apple ID、App 专用密码与团队 ID |
 
-CI 见 [`.github/workflows/build.yml`](.github/workflows/build.yml)：手动触发或推送 `v*` 标签时，会并行构建 Windows x64、macOS arm64 与 macOS x64 安装包并上传为 Actions artifacts。
+CI 见 [`.github/workflows/build.yml`](.github/workflows/build.yml)：手动触发或推送 `v*` 标签时，会并行构建 Windows x64、macOS arm64 与 macOS x64 安装包并上传为 Actions artifacts；[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在每次推送与 PR 上运行前端测试、类型检查与 Rust 测试。
+
+签名、公证、SmartScreen 与未签名安装路径的完整步骤见 [`docs/release.md`](docs/release.md)。内置 Mole CLI 的版本、GPLv3 来源与源码获取方式见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ### Windows 打包提示
 
@@ -116,7 +128,7 @@ brand/                Sweep 品牌资料：设计说明、图标概念与 1024 �
 
 ## 数据与隐私
 
-应用不发送任何遥测数据。所有命令在本机通过子进程调用内置 CLI 执行：
+应用不发送任何遥测数据。唯一的外部请求是检查更新时访问 GitHub Releases 的 `latest.json` 与安装包（可在设置中关闭自动检查）；更新包必须通过内置公钥签名校验才会安装。所有清理命令在本机通过子进程调用内置 CLI 执行：
 
 - Windows：`powershell.exe -NoProfile -ExecutionPolicy Bypass` 调用 `mole.ps1`
 - macOS：`/bin/bash` 调用 `mole`，首次运行时为脚本与 Go 二进制补上可执行权限
@@ -134,10 +146,12 @@ brand/                Sweep 品牌资料：设计说明、图标概念与 1024 �
 
 分析页的“移到回收站”使用 `trash` crate，不会直接删除文件，并会拒绝系统盘根目录、用户主目录、`C:\Windows`、`/Applications`、`/System` 等受保护路径。
 
+Windows 的注册表残留清理是可选的高级功能（设置或残留弹窗中开启，默认关闭）。它只匹配软件名或发布商相关的 `Software` 子键，以及 `Uninstall` 下 `DisplayName` 完全一致的条目，并拒绝共享/系统根键；每个键在 `reg delete` 前都会先导出到应用数据目录的 `registry-backups/<时间戳>/`，备份失败则跳过。`HKLM` 项需要以管理员身份运行应用才能勾选。
+
 ## 第三方许可与署名
 
 - **Mole CLI** — [tw93/Mole](https://github.com/tw93/Mole)，GPLv3。内置版本：Windows `resources/mole-cli/VERSION`（1.47.0），macOS `resources/mole-cli-macos/*/VERSION`（1.76.0）；许可证见各目录下的 `LICENSE`。本项目通过独立进程调用 CLI，未修改其源码。
-- **行星贴图** — 太阳系行星表面贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/)，CC BY 4.0。贴图经脚本投影为球体 PNG，位于 `src/renderer/public/planets/`。
+- **行星贴图** — 太阳系行星表面贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/)，CC BY 4.0。贴图经脚本投影为 640×640 球体 WebP，位于 `src/renderer/public/planets/`。
 - **应用图标** — Sweep 原创标识，母版见 `brand/sweep-app-icon.svg`，依据 `npx tauri icon` 生成各平台图标。
 
 ## 免责声明
