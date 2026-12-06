@@ -1,6 +1,6 @@
 [package]
 name = "sweep"
-version = "0.1.1"
+version = "0.1.2"
 description = "Sweep desktop cleaner"
 authors = ["local"]
 edition = "2021"
