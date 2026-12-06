@@ -22,7 +22,13 @@ fn encoded_powershell(script: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn applescript_quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    // AppleScript string literals cannot carry raw line breaks safely; a
+    // notification is single-line anyway, so fold them into spaces.
+    let single_line = value.replace(['\r', '\n'], " ");
+    format!(
+        "\"{}\"",
+        single_line.replace('\\', "\\\\").replace('"', "\\\"")
+    )
 }
 
 /// Show the platform folder picker. `Ok(None)` means the user cancelled.

@@ -810,7 +810,7 @@ async fn uninstall_packaged_app(package: &str) -> RunResult {
         ps_quote(package)
     );
     match run_powershell(&script, 180_000).await {
-        Ok(_) => RunResult::ok(),
+        Ok(_) => RunResult::removed("应用包已移除"),
         Err(error) => RunResult::error(format!("无法卸载应用包（MSIX/Appx）：{error}")),
     }
 }
@@ -1249,7 +1249,7 @@ pub async fn uninstall_app(cli: &CliPaths, app: &UninstallApp) -> RunResult {
                             .map(|code| code.to_string())
                             .unwrap_or_else(|| "未知".to_string())
                     )),
-                    _ => RunResult::ok(),
+                    _ => RunResult::launched("已启动卸载程序，请在弹出窗口中完成卸载"),
                 }
             }
             Err(error) => RunResult::error(error.to_string()),
@@ -1263,7 +1263,7 @@ pub async fn uninstall_app(cli: &CliPaths, app: &UninstallApp) -> RunResult {
             return RunResult::error("没有找到该应用");
         };
         match trash::delete(path) {
-            Ok(()) => RunResult::ok(),
+            Ok(()) => RunResult::removed("已移入废纸篓"),
             Err(error) => RunResult::error(error.to_string()),
         }
     }
@@ -1940,6 +1940,77 @@ fn startup_backup_name(seed: &str) -> String {
     format!("startup-{:016x}.json", hasher.finish())
 }
 
+/// Only the three Run keys shown by `list_startups` may be edited.
+#[cfg(windows)]
+fn valid_run_key(hive: &str) -> bool {
+    let normalized = hive.trim().replace('/', "\\").to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "hkcu:\\software\\microsoft\\windows\\currentversion\\run"
+            | "hklm:\\software\\microsoft\\windows\\currentversion\\run"
+            | "hklm:\\software\\wow6432node\\microsoft\\windows\\currentversion\\run"
+    )
+}
+
+/// A startup file must sit directly inside the user's or the machine's
+/// Startup folder; the renderer must not be able to move arbitrary files.
+/// Returns the scope derived from the real folder rather than trusting the
+/// renderer's `scope` field.
+#[cfg(windows)]
+fn startup_file_scope(path: &str) -> Option<&'static str> {
+    let canonical = Path::new(path).canonicalize().ok()?;
+    if !canonical.is_file() {
+        return None;
+    }
+    for (variable, scope) in [("APPDATA", "user"), ("PROGRAMDATA", "system")] {
+        let Ok(base) = std::env::var(variable) else {
+            continue;
+        };
+        let root = Path::new(&base)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("Startup");
+        if root
+            .canonicalize()
+            .map(|root| canonical.parent() == Some(root.as_path()))
+            .unwrap_or(false)
+        {
+            return Some(scope);
+        }
+    }
+    None
+}
+
+/// Substitute `__KEY__` placeholders in one pass. Sequential `str::replace`
+/// calls can substitute placeholders that appear inside an earlier value.
+#[cfg(windows)]
+fn render_script(template: &str, values: &[(&str, String)]) -> String {
+    let mut output = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("__") {
+        output.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("__") else {
+            output.push_str(&rest[start..]);
+            return output;
+        };
+        let key = &after[..end];
+        match values.iter().find(|(name, _)| *name == key) {
+            Some((_, value)) => output.push_str(value),
+            None => {
+                output.push_str("__");
+                output.push_str(key);
+                output.push_str("__");
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    output.push_str(rest);
+    output
+}
+
 #[cfg(windows)]
 fn startup_script_result(output: Result<String, String>) -> RunResult {
     let text = match output {
@@ -1998,6 +2069,18 @@ pub async fn set_startup_enabled(item: &Value, enabled: bool) -> RunResult {
             .and_then(|value| value.to_str())
             .unwrap_or("");
 
+        // Never let the renderer redirect a startup edit outside the Run keys
+        // or the Startup folders that `list_startups` actually reports.
+        if (source == "registry" || (source == "disabled" && origin == "registry"))
+            && !valid_run_key(hive)
+        {
+            return RunResult::error("启动项注册表位置无效，请刷新后重试");
+        }
+        let folder_scope = startup_file_scope(path);
+        if source == "folder" && folder_scope.is_none() {
+            return RunResult::error("启动项不在启动文件夹中，已拒绝修改");
+        }
+
         if !enabled {
             return match source {
                 "registry" if !hive.is_empty() => {
@@ -2014,14 +2097,20 @@ try {
   [pscustomobject]@{ origin='registry'; hive=__HIVE__; name=__NAME__; scope=__SCOPE__; value=$value; disabled_at=(Get-Date).ToString('o') } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $dir __BACKUP__) -Encoding UTF8;
   Remove-ItemProperty -LiteralPath __HIVE__ -Name __NAME__ -ErrorAction Stop;
   'OK'
-} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
-                        .replace("__HIVE__", &ps_quote(hive))
-                        .replace("__NAME__", &ps_quote(name))
-                        .replace("__SCOPE__", &ps_quote(scope))
-                        .replace("__BACKUP__", &ps_quote(&backup_name));
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#;
+                    let script = render_script(
+                        script,
+                        &[
+                            ("HIVE", ps_quote(hive)),
+                            ("NAME", ps_quote(name)),
+                            ("SCOPE", ps_quote(scope)),
+                            ("BACKUP", ps_quote(&backup_name)),
+                        ],
+                    );
                     startup_script_result(run_powershell(&script, 30_000).await)
                 }
                 "folder" if !path.is_empty() => {
+                    let scope = folder_scope.unwrap_or(scope);
                     let backup_name = startup_backup_name(&format!("folder|{path}"));
                     let script = r#"$ErrorActionPreference='Stop';
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);
@@ -2042,11 +2131,16 @@ try {
     throw
   }
   'OK'
-} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
-                        .replace("__PATH__", &ps_quote(path))
-                        .replace("__NAME__", &ps_quote(name))
-                        .replace("__SCOPE__", &ps_quote(scope))
-                        .replace("__BACKUP__", &ps_quote(&backup_name));
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#;
+                    let script = render_script(
+                        script,
+                        &[
+                            ("PATH", ps_quote(path)),
+                            ("NAME", ps_quote(name)),
+                            ("SCOPE", ps_quote(scope)),
+                            ("BACKUP", ps_quote(&backup_name)),
+                        ],
+                    );
                     startup_script_result(run_powershell(&script, 30_000).await)
                 }
                 "disabled" => RunResult::ok(),
@@ -2079,14 +2173,22 @@ try {
   $stored = [string]$b.stored;
   if ([string]::IsNullOrEmpty($stored) -or -not (Test-Path -LiteralPath $stored)) { throw '备份文件缺失' }
   $destDir = Split-Path -Parent $dest;
+  $roots = @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'));
+  $inside = $false;
+  foreach ($root in $roots) {
+    if ($root -and $destDir -and ($destDir.TrimEnd('\') -ieq $root.TrimEnd('\'))) { $inside = $true }
+  }
+  if (-not $inside) { throw '备份位置不在启动文件夹中' }
   if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir | Out-Null }
   if (Test-Path -LiteralPath $dest) { throw '目标位置已有同名文件' }
   Move-Item -LiteralPath $stored -Destination $dest;
   Remove-Item -LiteralPath $backupPath -Force;
   'OK'
-} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
-                    .replace("__PATH__", &ps_quote(path))
-                    .replace("__BACKUP__", &ps_quote(backup));
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#;
+                let script = render_script(
+                    script,
+                    &[("PATH", ps_quote(path)), ("BACKUP", ps_quote(backup))],
+                );
                 startup_script_result(run_powershell(&script, 30_000).await)
             }
             _ => {
@@ -2102,6 +2204,9 @@ try {
   }
   $backupPath = Join-Path $dir $file;
   $b = Get-Content -LiteralPath $backupPath -Raw -ErrorAction Stop | ConvertFrom-Json;
+  $runKeys = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run');
+  if ($runKeys -notcontains [string]$b.hive) { throw '备份中的注册表位置无效' }
+  if ([string]::IsNullOrEmpty([string]$b.name)) { throw '备份缺少名称' }
   if (-not $admin -and ([string]$b.hive) -like 'HKLM*') { throw 'NEED_ADMIN' }
   if (-not (Test-Path -LiteralPath ([string]$b.hive))) { throw '注册表位置不存在' }
   $existing = Get-ItemProperty -LiteralPath ([string]$b.hive) -Name ([string]$b.name) -ErrorAction SilentlyContinue;
@@ -2109,10 +2214,15 @@ try {
   Set-ItemProperty -LiteralPath ([string]$b.hive) -Name ([string]$b.name) -Value ([string]$b.value);
   Remove-Item -LiteralPath $backupPath -Force;
   'OK'
-} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#
-                    .replace("__HIVE__", &ps_quote(hive))
-                    .replace("__NAME__", &ps_quote(name))
-                    .replace("__BACKUP__", &ps_quote(backup));
+} catch { 'ERROR:' + ($_.Exception.Message -replace "`r?`n", ' ') }"#;
+                let script = render_script(
+                    script,
+                    &[
+                        ("HIVE", ps_quote(hive)),
+                        ("NAME", ps_quote(name)),
+                        ("BACKUP", ps_quote(backup)),
+                    ],
+                );
                 startup_script_result(run_powershell(&script, 30_000).await)
             }
         };
@@ -2423,6 +2533,9 @@ pub fn kill_block_reason(pid: u32) -> Option<String> {
         "services",
         "lsass",
         "smss",
+        "svchost",
+        "dwm",
+        "explorer",
         "sweep",
         "launchd",
         "kernel_task",
@@ -2503,9 +2616,22 @@ pub async fn kill_process(pid: u32) -> RunResult {
 }
 
 pub async fn trash_paths(targets: Vec<String>) -> Vec<TrashResult> {
+    trash_paths_with(targets, is_trashable_path).await
+}
+
+/// Paths from the leftover panel, already checked against that scan's
+/// allowlist. They may include reviewed `ProgramData\<app>` folders.
+pub async fn trash_leftover_paths(targets: Vec<String>) -> Vec<TrashResult> {
+    trash_paths_with(targets, paths::is_trashable_leftover_path).await
+}
+
+async fn trash_paths_with(
+    targets: Vec<String>,
+    validate: fn(&str) -> Result<(), String>,
+) -> Vec<TrashResult> {
     let mut results = Vec::new();
     for path in targets {
-        if let Err(reason) = is_trashable_path(&path) {
+        if let Err(reason) = validate(&path) {
             results.push(TrashResult {
                 path,
                 ok: false,
@@ -2613,6 +2739,10 @@ async fn registry_delete_error(_key: &str, _backup_dir: &Path, _index: usize) ->
 
 pub fn is_viewable_path(target: &str) -> bool {
     paths::is_viewable_path(target)
+}
+
+pub fn is_openable_path(target: &str) -> bool {
+    paths::is_openable_path(target)
 }
 
 pub fn is_trashable_path(target: &str) -> Result<(), String> {
@@ -3133,6 +3263,29 @@ mod tests {
         let parsed =
             json_value_from_text("warning: cache stale\n{\"entries\":[1,2]}").expect("parse");
         assert_eq!(parsed["entries"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn renders_script_values_once() {
+        let script = render_script(
+            "__A__ __B__",
+            &[("A", "'__B__'".to_string()), ("B", "'x'".to_string())],
+        );
+        assert_eq!(script, "'__B__' 'x'");
+    }
+
+    #[test]
+    fn only_run_keys_are_editable() {
+        assert!(valid_run_key(
+            "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+        ));
+        assert!(valid_run_key(
+            "hklm:\\software\\wow6432node\\microsoft\\windows\\currentversion\\run"
+        ));
+        assert!(!valid_run_key(
+            "HKLM:\\Software\\Google\\Update\\ClientState"
+        ));
+        assert!(!valid_run_key(""));
     }
 
     #[test]

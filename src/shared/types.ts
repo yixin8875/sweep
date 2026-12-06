@@ -242,6 +242,8 @@ export interface CliInfo {
 export interface RunResult {
   ok: boolean
   message?: string
+  /** Uninstall only: true when the app is gone, false when its uninstaller was launched. */
+  removed?: boolean
 }
 
 export interface OutputEvent {

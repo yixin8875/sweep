@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
@@ -63,6 +64,12 @@ pub struct AppState {
     /// Apps whose uninstaller was started but that are still present in the
     /// list. They only count once a later refresh can no longer find them.
     pending_uninstalls: Mutex<Vec<(String, String)>>,
+    /// Registry keys from the most recent leftover scan. Deletion only accepts
+    /// keys the user was actually shown, so a compromised renderer cannot ask
+    /// the backend to remove an arbitrary registry subtree.
+    registry_candidates: Mutex<HashSet<String>>,
+    /// File paths from the most recent leftover scan, used the same way.
+    leftover_candidates: Mutex<HashSet<String>>,
     pub analyze_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub clean_preview_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub clean_cancel: Mutex<Option<watch::Sender<bool>>>,
@@ -95,6 +102,8 @@ impl AppState {
             last_window_save: AtomicU64::new(0),
             last_apps: Mutex::new(Vec::new()),
             pending_uninstalls: Mutex::new(Vec::new()),
+            registry_candidates: Mutex::new(HashSet::new()),
+            leftover_candidates: Mutex::new(HashSet::new()),
             analyze_cancel: Mutex::new(None),
             clean_preview_cancel: Mutex::new(None),
             clean_cancel: Mutex::new(None),
@@ -311,6 +320,58 @@ impl AppState {
         }
     }
 
+    /// Remember the registry keys returned by the latest leftover scan.
+    pub fn set_registry_candidates(&self, keys: impl IntoIterator<Item = String>) {
+        let keys = keys.into_iter().map(|key| registry_key_id(&key)).collect();
+        if let Ok(mut guard) = self.registry_candidates.lock() {
+            *guard = keys;
+        }
+    }
+
+    /// Split requested keys into the ones from the latest scan and everything
+    /// else. Registry deletion must never range beyond what the user saw.
+    pub fn take_registry_candidates(&self, keys: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let Ok(guard) = self.registry_candidates.lock() else {
+            return (Vec::new(), keys);
+        };
+        let mut allowed = Vec::new();
+        let mut rejected = Vec::new();
+        for key in keys {
+            if guard.contains(&registry_key_id(&key)) {
+                allowed.push(key);
+            } else {
+                rejected.push(key);
+            }
+        }
+        (allowed, rejected)
+    }
+
+    /// Remember the file paths returned by the latest leftover scan.
+    pub fn set_leftover_candidates(&self, paths: impl IntoIterator<Item = String>) {
+        let paths = paths.into_iter().map(|path| path_id(&path)).collect();
+        if let Ok(mut guard) = self.leftover_candidates.lock() {
+            *guard = paths;
+        }
+    }
+
+    /// Split requested paths into the ones from the latest scan and everything
+    /// else, so leftovers can only trash what the user reviewed.
+    pub fn take_leftover_candidates(&self, paths: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let Ok(guard) = self.leftover_candidates.lock() else {
+            return (Vec::new(), paths);
+        };
+        let mut allowed = Vec::new();
+        let mut rejected = Vec::new();
+        for path in paths {
+            if guard.contains(&path_id(&path)) {
+                allowed.push(path);
+            } else {
+                rejected.push(path);
+            }
+        }
+        (allowed, rejected)
+    }
+
     fn update_stats(&self, app: &AppHandle, update: impl FnOnce(&mut AppStats)) {
         let snapshot = match self.stats.lock() {
             Ok(mut stats) => {
@@ -427,6 +488,34 @@ fn save_state(
         window: window.clone(),
     };
     if let Ok(text) = serde_json::to_string_pretty(&file) {
-        let _ = std::fs::write(path, text);
+        let _ = write_atomic(&path, text.as_bytes());
+    }
+}
+
+/// Write through a sibling temp file so a crash mid-write cannot leave a
+/// truncated state/whitelist file behind.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, bytes)?;
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn registry_key_id(key: &str) -> String {
+    key.trim().replace('/', "\\").to_ascii_lowercase()
+}
+
+fn path_id(path: &str) -> String {
+    let trimmed = path.trim().trim_end_matches(['\\', '/']);
+    #[cfg(windows)]
+    {
+        trimmed.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
     }
 }

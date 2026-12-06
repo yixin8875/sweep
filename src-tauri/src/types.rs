@@ -66,6 +66,11 @@ pub struct RunResult {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Set by uninstall to tell the UI whether the app is already gone
+    /// (`Some(true)`) or its interactive uninstaller was only launched
+    /// (`Some(false)`). Other commands leave this unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<bool>,
 }
 
 impl RunResult {
@@ -73,6 +78,23 @@ impl RunResult {
         Self {
             ok: true,
             message: None,
+            removed: None,
+        }
+    }
+
+    pub fn removed(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            message: Some(message.into()),
+            removed: Some(true),
+        }
+    }
+
+    pub fn launched(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            message: Some(message.into()),
+            removed: Some(false),
         }
     }
 
@@ -80,6 +102,7 @@ impl RunResult {
         Self {
             ok: false,
             message: Some(message.into()),
+            removed: None,
         }
     }
 }

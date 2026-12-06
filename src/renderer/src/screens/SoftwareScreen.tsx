@@ -8,7 +8,7 @@ import type {
   UpdatesPayload
 } from '@shared/types'
 import { Modal } from '../components/Modal'
-import { formatBytes, formatGB } from '../lib/format'
+import { formatBytes } from '../lib/format'
 import { toast } from '../lib/toast'
 
 type Section = 'uninstall' | 'updates' | 'startups'
@@ -36,6 +36,11 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const [confirming, setConfirming] = useState(false)
   const [uninstalling, setUninstalling] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0 })
+  const [currentName, setCurrentName] = useState('')
+  const [outcomes, setOutcomes] = useState<
+    Record<string, { ok: boolean; removed?: boolean; message?: string }>
+  >({})
+  const [pendingRemoval, setPendingRemoval] = useState<Set<string>>(() => new Set())
   const [updates, setUpdates] = useState<UpdatesPayload | null>(null)
   const [startups, setStartups] = useState<StartupItem[] | null>(null)
   const [updatesLoading, setUpdatesLoading] = useState(false)
@@ -62,6 +67,19 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const leftoverRequestRef = useRef(0)
   // Guards rapid double-clicks before the busy state has re-rendered.
   const startupBusyRef = useRef<Set<string>>(new Set())
+  // Apps whose interactive uninstaller was launched but which are still in
+  // the list. They stay marked until a fresh scan can no longer find them.
+  const pendingRemovalRef = useRef<Set<string>>(new Set())
+  const pollTimersRef = useRef<number[]>([])
+  const unmountedRef = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      unmountedRef.current = true
+      pollTimersRef.current.forEach((timer) => window.clearTimeout(timer))
+      pollTimersRef.current = []
+    }
+  }, [])
 
   useEffect(() => {
     return window.sweep.software.onIcon((id, icon) => {
@@ -228,42 +246,116 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     })
   }
 
+  // An interactive uninstaller can take minutes and the app stays in the
+  // registry until the user finishes it. Poll a fresh list in the background
+  // so a completed uninstall drops off the list without another manual refresh.
+  const watchRemoval = useCallback((ids: string[]): void => {
+    ids.forEach((id) => pendingRemovalRef.current.add(id))
+    setPendingRemoval(new Set(pendingRemovalRef.current))
+    if (pollTimersRef.current.length > 0) return
+    const poll = async (): Promise<void> => {
+      const delays = [4000, 10000, 20000]
+      let scanFailures = 0
+      for (const delay of delays) {
+        await new Promise<void>((resolve) => {
+          pollTimersRef.current.push(window.setTimeout(resolve, delay))
+        })
+        if (unmountedRef.current) return
+        try {
+          const list = await window.sweep.software.list(true)
+          if (unmountedRef.current) return
+          const present = new Set(list.map((entry) => entry.id))
+          pendingRemovalRef.current.forEach((id) => {
+            if (!present.has(id)) pendingRemovalRef.current.delete(id)
+          })
+          setApps(list)
+          setPendingRemoval(new Set(pendingRemovalRef.current))
+          if (pendingRemovalRef.current.size === 0) break
+        } catch {
+          // A transient scan failure is not proof the app is gone; keep waiting.
+          scanFailures += 1
+        }
+      }
+      pollTimersRef.current = []
+      if (unmountedRef.current) return
+      if (pendingRemovalRef.current.size > 0) {
+        const left = pendingRemovalRef.current.size
+        pendingRemovalRef.current = new Set()
+        setPendingRemoval(new Set())
+        toast(
+          scanFailures === delays.length
+            ? '暂时无法确认卸载结果，请稍后手动刷新列表'
+            : `${left} 个应用仍在列表中，请完成弹出窗口中的卸载步骤后刷新`
+        )
+      }
+    }
+    void poll()
+  }, [])
+
   const runUninstall = async (): Promise<void> => {
     const targets = selectedApps
-    if (targets.length === 0) return
+    if (targets.length === 0 || uninstalling) return
     setUninstalling(true)
     setProgress({ done: 0, total: targets.length })
-    let started = 0
+    setOutcomes({})
+    setCurrentName(targets[0]?.name ?? '')
+    const removedIds: string[] = []
+    const launchedIds: string[] = []
     const failures: string[] = []
     for (let index = 0; index < targets.length; index += 1) {
       const app = targets[index]
       setProgress({ done: index, total: targets.length })
+      setCurrentName(app.name)
       if (app.unsupportedReason) {
         failures.push(`${app.name}：${app.unsupportedReason}`)
+        setOutcomes((current) => ({
+          ...current,
+          [app.id]: { ok: false, message: app.unsupportedReason }
+        }))
         continue
       }
       try {
         const result = await window.sweep.software.uninstall(app.id)
-        if (result.ok) started += 1
-        else failures.push(`${app.name}：${result.message ?? '卸载失败'}`)
+        if (!result.ok) {
+          const message = result.message ?? '卸载失败'
+          failures.push(`${app.name}：${message}`)
+          setOutcomes((current) => ({ ...current, [app.id]: { ok: false, message } }))
+        } else if (result.removed === true) {
+          removedIds.push(app.id)
+          setOutcomes((current) => ({ ...current, [app.id]: { ok: true, removed: true } }))
+        } else {
+          launchedIds.push(app.id)
+          setOutcomes((current) => ({
+            ...current,
+            [app.id]: { ok: true, removed: false, message: result.message }
+          }))
+        }
       } catch (error) {
-        failures.push(`${app.name}：${String(error)}`)
+        const message = String(error) || '卸载失败'
+        failures.push(`${app.name}：${message}`)
+        setOutcomes((current) => ({ ...current, [app.id]: { ok: false, message } }))
       }
     }
     setProgress({ done: targets.length, total: targets.length })
     setUninstalling(false)
     setConfirming(false)
     setSelected(new Set())
-    if (failures.length > 0) {
-      toast(
-        `${started} 个已处理，${failures.length} 个失败。${failures[0]}${
-          failures.length > 1 ? ` 等 ${failures.length} 项` : ''
-        }`
-      )
-    } else {
-      toast(`已处理 ${started} 个应用；MSIX/Appx 应用已移除，传统程序已启动卸载向导`)
+    // Apps already removed (MSIX/Appx, macOS) disappear immediately instead of
+    // lingering until the slower rescan finishes.
+    if (removedIds.length > 0) {
+      const gone = new Set(removedIds)
+      setApps((current) => current.filter((app) => !gone.has(app.id)))
     }
-    void loadApps(true)
+    if (launchedIds.length > 0) watchRemoval(launchedIds)
+    const parts: string[] = []
+    if (removedIds.length > 0) parts.push(`已卸载 ${removedIds.length} 个应用`)
+    if (launchedIds.length > 0) {
+      parts.push(`${launchedIds.length} 个已启动卸载程序，请在弹出窗口中完成`)
+    }
+    if (failures.length > 0) {
+      parts.push(`${failures.length} 个失败：${failures[0]}${failures.length > 1 ? ' 等' : ''}`)
+    }
+    toast(parts.join('；') || '没有应用被卸载')
   }
 
   const startUpgrade = async (items: UpdateItem[]): Promise<void> => {
@@ -603,11 +695,14 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
             ) : (
               visible.map((app) => {
                 const checked = selected.has(app.id)
+                const pending = pendingRemoval.has(app.id)
                 return (
                   <div
-                    className={`sw-row ${checked ? 'selected' : ''}`}
+                    className={`sw-row ${checked ? 'selected' : ''} ${pending ? 'pending' : ''}`}
                     key={app.id}
-                    onClick={() => toggle(app.id)}
+                    onClick={() => {
+                      if (!pending) toggle(app.id)
+                    }}
                   >
                     <div className="sw-icon">
                       {icons[app.id] != null ? (
@@ -620,10 +715,13 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                       <div className="sw-name">
                         {app.name}
                         {app.unsupportedReason ? <span className="scope-chip">不支持</span> : null}
+                        {pending ? <span className="scope-chip">卸载中</span> : null}
                       </div>
                       <div className="sw-sub">
-                        {app.unsupportedReason ??
-                          ([app.version, app.size].filter(Boolean).join(' · ') || app.source)}
+                        {pending
+                          ? '等待卸载程序完成…'
+                          : app.unsupportedReason ??
+                            ([app.version, app.size].filter(Boolean).join(' · ') || app.source)}
                       </div>
                     </div>
                     <button
@@ -797,7 +895,9 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
           footer={
             <>
               <span className="sheet-note">
-                {uninstalling ? `正在处理 ${progress.done} / ${progress.total}` : `共 ${selectedApps.length} 个应用`}
+                {uninstalling
+                  ? `正在卸载「${currentName}」 · ${Math.min(progress.done + 1, progress.total)} / ${progress.total}`
+                  : `共 ${selectedApps.length} 个应用`}
               </span>
               <div className="sheet-actions">
                 <button className="btn-quiet" onClick={() => setConfirming(false)} disabled={uninstalling}>
@@ -810,14 +910,47 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
             </>
           }
         >
-          {selectedApps.map((app) => (
-            <div className="clean-item" key={app.id}>
-              <span className="clean-item-name">{app.name}</span>
-              <span className="clean-item-size">
-                {app.size ?? (app.size_bytes ? formatGB(app.size_bytes, 2) : '大小未知')}
-              </span>
-            </div>
-          ))}
+          {selectedApps.map((app, index) => {
+            const outcome = outcomes[app.id]
+            const active = uninstalling && progress.done === index
+            return (
+              <div className="clean-item" key={app.id}>
+                <span className="clean-item-name">{app.name}</span>
+                <span
+                  className={`clean-item-size uninstall-state ${
+                    outcome
+                      ? outcome.ok
+                        ? outcome.removed === false
+                          ? 'wait'
+                          : 'done'
+                        : 'error'
+                      : active
+                        ? 'active'
+                        : ''
+                  }`}
+                >
+                  {outcome ? (
+                    outcome.ok ? (
+                      outcome.removed === false ? (
+                        '等待卸载程序'
+                      ) : (
+                        '已卸载'
+                      )
+                    ) : (
+                      '失败'
+                    )
+                  ) : active ? (
+                    <>
+                      <span className="spinner" />
+                      正在卸载
+                    </>
+                  ) : (
+                    '等待'
+                  )}
+                </span>
+              </div>
+            )
+          })}
           <div className="sheet-desc">
             移除系统内置应用可能影响系统功能，Windows 也可能在之后重新安装它们。
           </div>

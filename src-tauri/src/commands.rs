@@ -301,7 +301,7 @@ pub async fn software_list(
 
 #[tauri::command]
 pub async fn software_uninstall(
-    _app: AppHandle,
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<RunResult, String> {
@@ -310,11 +310,16 @@ pub async fn software_uninstall(
         .last_apps
         .lock()
         .ok()
-        .and_then(|apps| apps.iter().find(|app| app.id == id).cloned())
+        .and_then(|apps| apps.iter().find(|entry| entry.id == id).cloned())
         .ok_or_else(|| "软件列表已更新，请刷新后重试".to_string())?;
     let result = cli::uninstall_app(&cli, &item).await;
     if result.ok {
-        state.mark_uninstall_pending(&item);
+        if result.removed == Some(true) {
+            // MSIX/Appx and macOS removal is confirmed by the call itself.
+            state.add_uninstalled(&app, 1);
+        } else {
+            state.mark_uninstall_pending(&item);
+        }
     }
     Ok(result)
 }
@@ -449,6 +454,19 @@ pub async fn software_leftovers(
             Err(error) => registry_error = Some(error),
         }
     }
+    // Deletion is limited to exactly the items this scan returned.
+    state.set_registry_candidates(
+        items
+            .iter()
+            .filter(|item| item.source == "registry")
+            .map(|item| item.path.clone()),
+    );
+    state.set_leftover_candidates(
+        items
+            .iter()
+            .filter(|item| item.source == "file")
+            .map(|item| item.path.clone()),
+    );
     Ok(LeftoverPayload {
         app: app.name,
         items,
@@ -457,12 +475,27 @@ pub async fn software_leftovers(
 }
 
 #[tauri::command]
-pub async fn software_trash_leftovers(paths: Vec<String>) -> Vec<TrashResult> {
-    cli::trash_paths(paths).await
+pub async fn software_trash_leftovers(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<TrashResult>, String> {
+    let (allowed, rejected) = state.take_leftover_candidates(paths);
+    let mut results = cli::trash_leftover_paths(allowed).await;
+    results.extend(rejected.into_iter().map(|path| TrashResult {
+        path,
+        ok: false,
+        error: Some("路径不来自本次残留扫描，已跳过".to_string()),
+    }));
+    Ok(results)
 }
 
 #[tauri::command]
-pub async fn software_remove_registry(app: AppHandle, keys: Vec<String>) -> Vec<TrashResult> {
+pub async fn software_remove_registry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> Result<Vec<TrashResult>, String> {
+    let (allowed, rejected) = state.take_registry_candidates(keys);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -472,7 +505,13 @@ pub async fn software_remove_registry(app: AppHandle, keys: Vec<String>) -> Vec<
         .app_data_dir()
         .map(|dir| dir.join("registry-backups").join(stamp.to_string()))
         .unwrap_or_else(|_| std::env::temp_dir().join(format!("sweep-registry-backups-{stamp}")));
-    cli::remove_registry_keys(keys, &backup_dir).await
+    let mut results = cli::remove_registry_keys(allowed, &backup_dir).await;
+    results.extend(rejected.into_iter().map(|path| TrashResult {
+        path,
+        ok: false,
+        error: Some("注册表项不来自本次扫描，已跳过".to_string()),
+    }));
+    Ok(results)
 }
 
 #[tauri::command]
@@ -585,8 +624,8 @@ pub async fn analyze_trash(paths: Vec<String>) -> Vec<TrashResult> {
 #[tauri::command]
 pub fn analyze_open(app: AppHandle, target: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    if !cli::is_viewable_path(&target) {
-        return Err("路径不存在或不可访问".into());
+    if !cli::is_openable_path(&target) {
+        return Err("该路径不可直接打开（程序、脚本或快捷方式请使用“在文件夹中显示”）".into());
     }
     app.opener()
         .open_path(&target, None::<&str>)
