@@ -732,6 +732,36 @@ fn normalize_name(value: &str) -> String {
 }
 
 #[cfg(windows)]
+fn is_store_app(source: &str, id: &str) -> bool {
+    let source = source.to_lowercase();
+    source.contains("appx")
+        || source.contains("store")
+        || id.starts_with("appx:")
+        || id.starts_with("package:")
+}
+
+#[cfg(windows)]
+fn store_package_name(id: &str) -> Option<&str> {
+    id.strip_prefix("package:")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(windows)]
+async fn uninstall_store_app(package: &str) -> RunResult {
+    let script = format!(
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+         $ErrorActionPreference='Stop'; \
+         Remove-AppxPackage -Package {} -ErrorAction Stop",
+        ps_quote(package)
+    );
+    match run_powershell(&script, 180_000).await {
+        Ok(_) => RunResult::ok(),
+        Err(error) => RunResult::error(format!("无法卸载商店应用：{error}")),
+    }
+}
+
+#[cfg(windows)]
 async fn registry_apps() -> Vec<Value> {
     let script = r#"$ErrorActionPreference='SilentlyContinue';
     $roots = @(
@@ -801,12 +831,12 @@ pub async fn list_apps(cli: &CliPaths, force: bool) -> Result<Vec<UninstallApp>,
             let id = value_string(&item, "id").unwrap_or_default();
             let source = value_string(&item, "source").unwrap_or_default();
             let unsupported_reason =
-                if source.to_lowercase().contains("appx") || id.starts_with("appx:") {
-                    Some("商店应用请在 Windows 设置中卸载".to_string())
-                } else if uninstall_string.is_none() {
-                    Some("未找到该应用的卸载程序".to_string())
-                } else {
+                if uninstall_string.is_some() || store_package_name(&id).is_some() {
                     None
+                } else if is_store_app(&source, &id) {
+                    Some("商店应用缺少包标识，请在 Windows 设置中卸载".to_string())
+                } else {
+                    Some("未找到该应用的卸载程序".to_string())
                 };
             apps.push(UninstallApp {
                 name,
@@ -1114,8 +1144,11 @@ pub async fn uninstall_app(cli: &CliPaths, app: &UninstallApp) -> RunResult {
     #[cfg(windows)]
     {
         let _ = cli;
-        if app.source.to_lowercase().contains("appx") || app.id.starts_with("appx:") {
-            return RunResult::error("商店应用请使用 mo uninstall 或 Windows 设置卸载");
+        if let Some(package) = store_package_name(&app.id) {
+            return uninstall_store_app(package).await;
+        }
+        if is_store_app(&app.source, &app.id) {
+            return RunResult::error("该商店应用缺少包标识，请在 Windows 设置中卸载");
         }
         let Some(command) = app.uninstall_string.as_deref() else {
             return RunResult::error("没有找到该软件的卸载程序");
@@ -3003,6 +3036,35 @@ mod tests {
             version: None,
         };
         (dir, cli)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extracts_store_package_names() {
+        assert_eq!(
+            store_package_name("package:OpenAI.Codex_26.1117.4957.0_x64__2p2nqsd0c76g0"),
+            Some("OpenAI.Codex_26.1117.4957.0_x64__2p2nqsd0c76g0")
+        );
+        assert_eq!(
+            store_package_name("registry:HKEY_LOCAL_MACHINE\\Software"),
+            None
+        );
+        assert_eq!(store_package_name("package:"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn store_apps_are_detected_from_source_or_id() {
+        assert!(is_store_app(
+            "WindowsStore",
+            "package:OpenAI.Codex_1.0_x64__abc"
+        ));
+        assert!(is_store_app("Appx", "anything"));
+        assert!(is_store_app("Registry", "appx:foo"));
+        assert!(!is_store_app(
+            "Registry",
+            "registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft"
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread")]

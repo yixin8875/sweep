@@ -225,7 +225,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
       try {
         const result = await window.sweep.software.uninstall(app.id)
         if (result.ok) started += 1
-        else failures.push(`${app.name}：${result.message ?? '未能启动卸载程序'}`)
+        else failures.push(`${app.name}：${result.message ?? '卸载失败'}`)
       } catch (error) {
         failures.push(`${app.name}：${String(error)}`)
       }
@@ -236,12 +236,12 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     setSelected(new Set())
     if (failures.length > 0) {
       toast(
-        `${started} 个已启动，${failures.length} 个未启动。${failures[0]}${
+        `${started} 个已处理，${failures.length} 个失败。${failures[0]}${
           failures.length > 1 ? ` 等 ${failures.length} 项` : ''
         }`
       )
     } else {
-      toast(`已启动 ${started} 个应用的卸载程序；完成后可点应用行的“残留”清理缓存`)
+      toast(`已处理 ${started} 个应用；商店应用已移除，传统程序已启动卸载向导`)
     }
     void loadApps(true)
   }
@@ -725,14 +725,14 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
       {confirming ? (
         <Modal
           title="卸载应用"
-          desc="将依次调用各应用自带的卸载程序。部分程序会弹出自己的确认窗口，请按提示完成。"
+          desc="将依次卸载所选应用。商店应用会为当前用户直接移除；传统程序会调用自带卸载程序，可能弹出确认窗口。"
           onClose={() => {
             if (!uninstalling) setConfirming(false)
           }}
           footer={
             <>
               <span className="sheet-note">
-                {uninstalling ? `正在启动 ${progress.done} / ${progress.total}` : `共 ${selectedApps.length} 个应用`}
+                {uninstalling ? `正在处理 ${progress.done} / ${progress.total}` : `共 ${selectedApps.length} 个应用`}
               </span>
               <div className="sheet-actions">
                 <button className="btn-quiet" onClick={() => setConfirming(false)} disabled={uninstalling}>
@@ -753,6 +753,9 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
               </span>
             </div>
           ))}
+          <div className="sheet-desc">
+            移除系统内置应用可能影响系统功能，Windows 也可能在之后重新安装它们。
+          </div>
         </Modal>
       ) : null}
 
