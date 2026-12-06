@@ -211,6 +211,8 @@ pub struct Settings {
     pub onboarded: bool,
     /// Opt-in: scan and clean registry keys left by uninstalled apps.
     pub registry_leftovers: bool,
+    /// Check GitHub Releases for a newer version on launch.
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -224,6 +226,7 @@ impl Default for Settings {
             language: "zh".to_string(),
             onboarded: false,
             registry_leftovers: false,
+            auto_check_updates: true,
         }
     }
 }
@@ -298,6 +301,27 @@ pub struct UpgradePayload {
     pub ok: bool,
     pub cancelled: bool,
     pub items: Vec<UpgradeItemResult>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    /// downloading | installing
+    pub phase: String,
+    pub downloaded: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

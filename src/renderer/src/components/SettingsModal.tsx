@@ -5,6 +5,7 @@ import type {
   HistoryPayload,
   PermissionsInfo,
   Settings,
+  UpdateInfo,
   WhitelistData
 } from '@shared/types'
 import { Modal } from './Modal'
@@ -16,6 +17,7 @@ interface SettingsModalProps {
   open: boolean
   initialTab?: SettingsTab
   onClose: () => void
+  onUpdateAvailable: (info: UpdateInfo) => void
 }
 
 const TAB_LABELS: Array<{ key: SettingsTab; label: string }> = [
@@ -40,7 +42,12 @@ function actionSummary(actions: HistoryActionCounts): string {
   return parts.length ? parts.join(' · ') : '无文件操作'
 }
 
-export function SettingsModal({ open, initialTab = 'general', onClose }: SettingsModalProps): JSX.Element | null {
+export function SettingsModal({
+  open,
+  initialTab = 'general',
+  onClose,
+  onUpdateAvailable
+}: SettingsModalProps): JSX.Element | null {
   const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [saving, setSaving] = useState(false)
@@ -51,6 +58,7 @@ export function SettingsModal({ open, initialTab = 'general', onClose }: Setting
   const [historyBusy, setHistoryBusy] = useState(false)
   const [permissions, setPermissions] = useState<PermissionsInfo | null>(null)
   const [diagnostics, setDiagnostics] = useState<DiagnosticsInfo | null>(null)
+  const [updateChecking, setUpdateChecking] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -95,6 +103,19 @@ export function SettingsModal({ open, initialTab = 'general', onClose }: Setting
       toast(String(error) || '保存设置失败')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const checkForUpdates = async (): Promise<void> => {
+    setUpdateChecking(true)
+    try {
+      const info = await window.sweep.update.check()
+      if (info) onUpdateAvailable(info)
+      else toast('当前已是最新版本')
+    } catch (error) {
+      toast(String(error) || '检查更新失败')
+    } finally {
+      setUpdateChecking(false)
     }
   }
 
@@ -275,6 +296,14 @@ export function SettingsModal({ open, initialTab = 'general', onClose }: Setting
                       onChange={(event) => patch({ notify: event.target.checked })}
                     />
                     <span>清理或优化结束时发送系统通知（仅窗口隐藏时）</span>
+                  </label>
+                  <label className="setting-check">
+                    <input
+                      type="checkbox"
+                      checked={settings.autoCheckUpdates}
+                      onChange={(event) => patch({ autoCheckUpdates: event.target.checked })}
+                    />
+                    <span>启动时自动检查 GitHub Releases 更新</span>
                   </label>
                   {diagnostics?.platform === 'windows' ? (
                     <label className="setting-check">
@@ -516,6 +545,10 @@ export function SettingsModal({ open, initialTab = 'general', onClose }: Setting
                 </strong>
               </div>
               <div className="permission-row">
+                <span>更新来源</span>
+                <strong>GitHub Releases</strong>
+              </div>
+              <div className="permission-row">
                 <span>许可证</span>
                 <strong>MIT（Mole CLI 依 GPL-3.0 分发）</strong>
               </div>
@@ -525,6 +558,13 @@ export function SettingsModal({ open, initialTab = 'general', onClose }: Setting
                 白名单：{diagnostics?.whitelistPath ?? '—'}
               </div>
               <div className="settings-inline">
+                <button
+                  className="btn-quiet"
+                  disabled={updateChecking}
+                  onClick={() => void checkForUpdates()}
+                >
+                  {updateChecking ? '正在检查…' : '检查更新'}
+                </button>
                 <button
                   className="btn-quiet"
                   onClick={() =>

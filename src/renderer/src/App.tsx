@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { TabKey } from '@shared/types'
+import type { TabKey, UpdateInfo } from '@shared/types'
 import { Modal } from './components/Modal'
 import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { Titlebar } from './components/Titlebar'
+import { UpdateDialog } from './components/UpdateDialog'
 import { Nav } from './components/Nav'
 import { Toaster } from './lib/toast'
 import { CleanScreen } from './screens/CleanScreen'
@@ -20,12 +21,16 @@ const TASK_LABELS: Record<string, string> = {
   upgrade: '升级'
 }
 
+const UPDATE_DISMISSED_KEY = 'sweep:update-dismissed-version'
+const UPDATE_CHECK_DELAY_MS = 5000
+
 export default function App(): JSX.Element {
   const [tab, setTab] = useState<TabKey>('clean')
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set(['clean']))
   const [quitKind, setQuitKind] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
 
   useEffect(() => {
     return window.sweep.app.onQuitRequested((kind) => setQuitKind(kind))
@@ -43,6 +48,28 @@ export default function App(): JSX.Element {
       .catch(() => {})
     return () => {
       cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void window.sweep.settings
+        .get()
+        .then((settings) => {
+          if (cancelled || !settings.autoCheckUpdates || !settings.onboarded) return null
+          return window.sweep.update.check()
+        })
+        .then((info) => {
+          if (cancelled || !info) return
+          if (localStorage.getItem(UPDATE_DISMISSED_KEY) === info.version) return
+          setUpdateInfo(info)
+        })
+        .catch(() => {})
+    }, UPDATE_CHECK_DELAY_MS)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
     }
   }, [])
 
@@ -137,7 +164,17 @@ export default function App(): JSX.Element {
         open={settingsOpen}
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
+        onUpdateAvailable={setUpdateInfo}
       />
+      {updateInfo ? (
+        <UpdateDialog
+          info={updateInfo}
+          onClose={() => {
+            localStorage.setItem(UPDATE_DISMISSED_KEY, updateInfo.version)
+            setUpdateInfo(null)
+          }}
+        />
+      ) : null}
       <Toaster />
     </div>
   )

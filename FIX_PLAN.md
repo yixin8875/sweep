@@ -388,6 +388,7 @@
 - [x] Phase A 分析页
 - [x] Phase B 设置/历史/权限
 - [x] Phase C 升级 + 残留（含注册表残留：高级、默认关闭、删除前备份）
+- [x] GitHub Releases 自动更新（签名密钥、`tauri-action` 发布、启动检查与手动检查）
 - [x] Phase E 状态/托盘
 - [ ] Phase D purge/installer R&D
 - [ ] Phase F 发布工程
@@ -396,7 +397,7 @@
 
 ## 7. 待确认的产品决策（不阻塞 0.1.1）
 
-1. **发布渠道**：只手动分发，还是接 GitHub Releases + 自动更新？决定 Phase B/F 是否接 `tauri-plugin-updater`。
+1. **发布渠道**：~~只手动分发，还是接 GitHub Releases + 自动更新？~~ 已实现：`tauri-plugin-updater` + GitHub Releases `latest.json`，启动自动检查、手动检查、签名校验与一键安装；可在设置中关闭自动检查。
 2. **语言**：首发只做中文，还是中英双语？决定 Phase B 是否现在抽 i18n。
 3. **purge/installer**：接受“原生实现 + 预览勾选”，还是允许给 CLI 打非交互补丁？R&D 后定。
 4. **卸载残留**：~~只清缓存/配置目录，还是也做注册表清理（高级、默认关闭）？~~ 已实现：注册表清理为高级选项、默认关闭，只匹配软件名相关键，删除前自动导出 `.reg` 备份。

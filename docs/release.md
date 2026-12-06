@@ -22,6 +22,69 @@ npm run typecheck
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
+## Auto-update (GitHub Releases)
+
+Sweep uses Tauri's updater plugin against:
+
+```text
+https://github.com/yixin8875/sweep/releases/latest/download/latest.json
+```
+
+The public key is stored in `src-tauri/tauri.conf.json`; the private key is
+**not** in the repository. A key pair was generated locally at:
+
+```text
+%USERPROFILE%\.tauri\sweep.key       # private, keep secret and back it up
+%USERPROFILE%\.tauri\sweep.key.pub   # public, already in tauri.conf.json
+```
+
+Losing the private key permanently prevents existing installations from
+receiving updates. Never commit it.
+
+The pair above was generated once with:
+
+```powershell
+npx tauri signer generate -w "$HOME\.tauri\sweep.key"
+```
+
+Do not regenerate it for an existing release line: the public key baked into
+installed apps would no longer match new artifacts.
+
+### GitHub secrets
+
+Add these repository secrets (Settings → Secrets and variables → Actions):
+
+| Secret | Value |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | full contents of `sweep.key` |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | key password; leave unset/empty if the key has none |
+
+The tag workflow builds with `bundle.createUpdaterArtifacts: true`, uploads the
+installers plus `.sig` files, and attaches `latest.json` to a **published**
+GitHub Release. Draft releases are ignored by `/releases/latest/`.
+
+### Local release builds
+
+Every `tauri build` now needs the signing key:
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\sweep.key" -Raw
+npm run dist:win
+```
+
+### Publishing an update
+
+1. Bump the version in `package.json`, `package-lock.json`,
+   `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
+2. Run the checks in the version checklist below.
+3. Commit, tag (for example `v0.1.2`), and push the tag.
+4. Wait for the three matrix builds to finish and confirm the GitHub Release
+   contains `latest.json` and the platform `.sig` assets.
+5. An installed older version checks five seconds after launch when
+   “启动时自动检查更新” is enabled, or immediately from Settings → About →
+   “检查更新”. The dialog downloads, verifies the signature, installs, and
+   restarts the app.
+
 ## Windows (NSIS)
 
 Build locally with `npm run dist:win`. The installer is written under

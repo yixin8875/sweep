@@ -13,6 +13,8 @@ import type {
   StatusSnapshot,
   TaskResult,
   TaskState,
+  UpdateInfo,
+  UpdateProgress,
   UpgradePayload,
   UpgradeProgress,
   WhitelistData
@@ -73,6 +75,11 @@ const api: SweepApi = {
       await invoke('app_open_data_dir')
     },
     pickFolder: () => invoke<string | null>('pick_folder')
+  },
+  update: {
+    check: () => invoke<UpdateInfo | null>('app_update_check'),
+    install: () => invoke('app_update_install'),
+    onProgress: (cb) => listenEvent<UpdateProgress>('update:progress', cb)
   },
   settings: {
     get: () => invoke<Settings>('settings_get'),

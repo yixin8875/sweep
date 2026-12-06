@@ -26,6 +26,7 @@ macOS 安装包必须在 macOS 上构建（Apple SDK 与 `codesign` 无法在 Wi
 - **状态** — 健康度、CPU / GPU / 内存 / 电池 / 磁盘 / 网络卡片与高占用进程
 - **托盘面板** — 从系统托盘打开的状态速览，含常亮与清洁屏幕
 - **全屏清洁屏幕** — 纯黑全屏遮罩，点击或按 Esc / 空格退出
+- **自动更新** — 启动时检查 GitHub Releases，签名校验后下载安装并重启；可在设置中关闭自动检查，或在“关于”里手动检查
 
 ## 开发
 
@@ -50,6 +51,15 @@ npm run dist:win       # Windows NSIS
 npm run dist:mac       # 当前 Mac 架构的 DMG
 npm run dist:mac:universal  # Intel + Apple Silicon 通用 DMG
 ```
+
+`tauri build` 会生成更新签名产物，因此本地打包前需要设置更新私钥（私钥由 `tauri signer generate` 生成，放在仓库之外）：
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\sweep.key" -Raw
+npm run dist:win
+```
+
+GitHub Actions 使用仓库 Secrets 中的同名变量；完整发版步骤见 [`docs/release.md`](docs/release.md)。
 
 产物位于：
 
@@ -118,7 +128,7 @@ brand/                Sweep 品牌资料：设计说明、图标概念与 1024 �
 
 ## 数据与隐私
 
-应用不发送任何遥测数据。所有命令在本机通过子进程调用内置 CLI 执行：
+应用不发送任何遥测数据。唯一的外部请求是检查更新时访问 GitHub Releases 的 `latest.json` 与安装包（可在设置中关闭自动检查）；更新包必须通过内置公钥签名校验才会安装。所有清理命令在本机通过子进程调用内置 CLI 执行：
 
 - Windows：`powershell.exe -NoProfile -ExecutionPolicy Bypass` 调用 `mole.ps1`
 - macOS：`/bin/bash` 调用 `mole`，首次运行时为脚本与 Go 二进制补上可执行权限

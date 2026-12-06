@@ -34,8 +34,20 @@
       "devCsp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws: http://localhost:* http://localhost:*"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM0QUU2NEJFODI2MTc3QkMKUldTOGQyR0N2bVN1TkdWR29ianl4aTdrclAzdFZUeTBVVWpGRWpubDg0T040aFFxSTZGbzhOSWEK",
+      "endpoints": [
+        "https://github.com/yixin8875/sweep/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "icon": [
       "icons/32x32.png",

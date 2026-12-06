@@ -15,6 +15,8 @@ import type {
   TaskResult,
   TaskState,
   UninstallApp,
+  UpdateInfo,
+  UpdateProgress,
   UpgradePayload,
   UpgradeProgress,
   UpdatesPayload,
@@ -66,6 +68,11 @@ export interface SweepApi {
     dataDir(): Promise<string | null>
     openDataDir(): Promise<void>
     pickFolder(): Promise<string | null>
+  }
+  update: {
+    check(): Promise<UpdateInfo | null>
+    install(): Promise<void>
+    onProgress(cb: (progress: UpdateProgress) => void): Unsubscribe
   }
   settings: {
     get(): Promise<Settings>

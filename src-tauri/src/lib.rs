@@ -9,6 +9,7 @@ mod state;
 mod task;
 mod tray;
 mod types;
+mod updater;
 
 use tauri::{Emitter, Manager, WindowEvent};
 
@@ -42,6 +43,7 @@ pub fn run() {
             tray::show_main(app);
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             app.manage(AppState::new(&handle));
@@ -163,6 +165,8 @@ pub fn run() {
             commands::app_open_data_dir,
             commands::app_diagnostics,
             commands::app_export_diagnostics,
+            updater::app_update_check,
+            updater::app_update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Sweep");

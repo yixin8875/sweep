@@ -264,6 +264,20 @@ export interface Settings {
   language: string
   onboarded: boolean
   registryLeftovers: boolean
+  autoCheckUpdates: boolean
+}
+
+export interface UpdateInfo {
+  currentVersion: string
+  version: string
+  date?: string
+  body?: string
+}
+
+export interface UpdateProgress {
+  phase: 'downloading' | 'installing' | string
+  downloaded: number
+  total?: number | null
 }
 
 export interface WhitelistData {
