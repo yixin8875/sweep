@@ -732,7 +732,7 @@ fn normalize_name(value: &str) -> String {
 }
 
 #[cfg(windows)]
-fn is_store_app(source: &str, id: &str) -> bool {
+fn is_packaged_app(source: &str, id: &str) -> bool {
     let source = source.to_lowercase();
     source.contains("appx")
         || source.contains("store")
@@ -741,14 +741,14 @@ fn is_store_app(source: &str, id: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn store_package_name(id: &str) -> Option<&str> {
+fn package_full_name(id: &str) -> Option<&str> {
     id.strip_prefix("package:")
         .map(str::trim)
         .filter(|name| !name.is_empty())
 }
 
 #[cfg(windows)]
-async fn uninstall_store_app(package: &str) -> RunResult {
+async fn uninstall_packaged_app(package: &str) -> RunResult {
     let script = format!(
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
          $ErrorActionPreference='Stop'; \
@@ -757,7 +757,7 @@ async fn uninstall_store_app(package: &str) -> RunResult {
     );
     match run_powershell(&script, 180_000).await {
         Ok(_) => RunResult::ok(),
-        Err(error) => RunResult::error(format!("无法卸载商店应用：{error}")),
+        Err(error) => RunResult::error(format!("无法卸载应用包（MSIX/Appx）：{error}")),
     }
 }
 
@@ -831,10 +831,10 @@ pub async fn list_apps(cli: &CliPaths, force: bool) -> Result<Vec<UninstallApp>,
             let id = value_string(&item, "id").unwrap_or_default();
             let source = value_string(&item, "source").unwrap_or_default();
             let unsupported_reason =
-                if uninstall_string.is_some() || store_package_name(&id).is_some() {
+                if uninstall_string.is_some() || package_full_name(&id).is_some() {
                     None
-                } else if is_store_app(&source, &id) {
-                    Some("商店应用缺少包标识，请在 Windows 设置中卸载".to_string())
+                } else if is_packaged_app(&source, &id) {
+                    Some("MSIX/Appx 应用缺少包标识，请在 Windows 设置中卸载".to_string())
                 } else {
                     Some("未找到该应用的卸载程序".to_string())
                 };
@@ -1144,11 +1144,11 @@ pub async fn uninstall_app(cli: &CliPaths, app: &UninstallApp) -> RunResult {
     #[cfg(windows)]
     {
         let _ = cli;
-        if let Some(package) = store_package_name(&app.id) {
-            return uninstall_store_app(package).await;
+        if let Some(package) = package_full_name(&app.id) {
+            return uninstall_packaged_app(package).await;
         }
-        if is_store_app(&app.source, &app.id) {
-            return RunResult::error("该商店应用缺少包标识，请在 Windows 设置中卸载");
+        if is_packaged_app(&app.source, &app.id) {
+            return RunResult::error("该 MSIX/Appx 应用缺少包标识，请在 Windows 设置中卸载");
         }
         let Some(command) = app.uninstall_string.as_deref() else {
             return RunResult::error("没有找到该软件的卸载程序");
@@ -3040,28 +3040,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn extracts_store_package_names() {
+    fn extracts_package_full_names() {
         assert_eq!(
-            store_package_name("package:OpenAI.Codex_26.1117.4957.0_x64__2p2nqsd0c76g0"),
+            package_full_name("package:OpenAI.Codex_26.1117.4957.0_x64__2p2nqsd0c76g0"),
             Some("OpenAI.Codex_26.1117.4957.0_x64__2p2nqsd0c76g0")
         );
         assert_eq!(
-            store_package_name("registry:HKEY_LOCAL_MACHINE\\Software"),
+            package_full_name("registry:HKEY_LOCAL_MACHINE\\Software"),
             None
         );
-        assert_eq!(store_package_name("package:"), None);
+        assert_eq!(package_full_name("package:"), None);
     }
 
     #[cfg(windows)]
     #[test]
-    fn store_apps_are_detected_from_source_or_id() {
-        assert!(is_store_app(
+    fn packaged_apps_are_detected_from_source_or_id() {
+        assert!(is_packaged_app(
             "WindowsStore",
             "package:OpenAI.Codex_1.0_x64__abc"
         ));
-        assert!(is_store_app("Appx", "anything"));
-        assert!(is_store_app("Registry", "appx:foo"));
-        assert!(!is_store_app(
+        assert!(is_packaged_app("Appx", "anything"));
+        assert!(is_packaged_app("Registry", "appx:foo"));
+        assert!(!is_packaged_app(
             "Registry",
             "registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft"
         ));
