@@ -580,6 +580,18 @@ fn spawn_analyze(cli: &CliPaths, target: Option<&str>) -> std::io::Result<Child>
     command.spawn()
 }
 
+/// Finder-launched apps inherit a minimal PATH that usually does not include
+/// Homebrew, so resolve the standard install locations explicitly.
+#[cfg(target_os = "macos")]
+fn brew_command() -> String {
+    for candidate in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
+        if Path::new(candidate).exists() {
+            return candidate.to_string();
+        }
+    }
+    "brew".to_string()
+}
+
 async fn run_program(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, String> {
     let mut command = Command::new(program);
     command
@@ -645,13 +657,17 @@ async fn run_cli_capture(cli: &CliPaths, args: &[&str], timeout_ms: u64) -> Resu
 pub fn disk_usage(target: &str) -> Option<DiskUsage> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let wanted = Path::new(target);
-    let canonical = wanted
-        .canonicalize()
-        .unwrap_or_else(|_| wanted.to_path_buf());
+    // Windows canonicalization returns `\\?\C:\...`, which never starts with
+    // the `C:\` mount point reported by sysinfo. Normalize before comparing.
+    let canonical = strip_verbatim(
+        wanted
+            .canonicalize()
+            .unwrap_or_else(|_| wanted.to_path_buf()),
+    );
     let mut best: Option<&sysinfo::Disk> = None;
     for disk in disks.list() {
-        let mount = disk.mount_point();
-        if canonical.starts_with(mount)
+        let mount = strip_verbatim(disk.mount_point().to_path_buf());
+        if canonical.starts_with(&mount)
             && best
                 .map(|current| mount.as_os_str().len() > current.mount_point().as_os_str().len())
                 .unwrap_or(true)
@@ -702,7 +718,17 @@ fn json_array(value: &str) -> Option<Vec<Value>> {
 
 fn json_value_from_text(value: &str) -> Option<Value> {
     let clean = strip_ansi(value).replace('\u{feff}', "");
-    for (open, close) in [('[', ']'), ('{', '}')] {
+    let trimmed = clean.trim();
+    // The bundled CLIs print one complete JSON document, but some outputs carry
+    // a log line first. Prefer the whole document: an object that contains a
+    // single array (for example `analyze --json`) otherwise gets truncated to
+    // that array by the bracket scan below.
+    if !trimmed.is_empty() {
+        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+            return Some(parsed);
+        }
+    }
+    for (open, close) in [('{', '}'), ('[', ']')] {
         if let (Some(start), Some(end)) = (clean.find(open), clean.rfind(close)) {
             if end > start {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&clean[start..=end]) {
@@ -729,6 +755,34 @@ fn normalize_name(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+#[cfg(windows)]
+fn normalize_registry_key(value: &str) -> String {
+    value.trim().replace('/', "\\").to_lowercase()
+}
+
+/// The Mole CLI identifies a registry app with `registry:<full key>`.
+#[cfg(windows)]
+fn registry_id_key(id: &str) -> Option<String> {
+    let key = id.strip_prefix("registry:")?.trim();
+    if key.is_empty() {
+        None
+    } else {
+        Some(normalize_registry_key(key))
+    }
+}
+
+/// PowerShell reports `Microsoft.PowerShell.Core\Registry::HKEY_...` in PSPath.
+#[cfg(windows)]
+fn registry_key_from_pspath(value: &str) -> Option<String> {
+    let (_, key) = value.split_once("::")?;
+    let key = key.trim();
+    if key.is_empty() {
+        None
+    } else {
+        Some(normalize_registry_key(key))
+    }
 }
 
 #[cfg(windows)]
@@ -774,6 +828,7 @@ async fn registry_apps() -> Vec<Value> {
       Get-ItemProperty $root -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | ForEach-Object {
         $items += [pscustomobject]@{
           name = [string]$_.DisplayName;
+          key = [string]$_.PSPath;
           icon = [Environment]::ExpandEnvironmentVariables([string]$_.DisplayIcon);
           location = [Environment]::ExpandEnvironmentVariables([string]$_.InstallLocation);
           uninstall = [string]$_.UninstallString;
@@ -801,10 +856,19 @@ pub async fn list_apps(cli: &CliPaths, force: bool) -> Result<Vec<UninstallApp>,
         let output = run_cli_capture(cli, &list_args, 240_000).await?;
         let items = json_array(&output).ok_or_else(|| "Mole CLI 未返回软件列表".to_string())?;
         let registry = registry_apps().await;
-        let mut by_name: HashMap<String, Value> = HashMap::new();
-        for entry in registry {
-            if let Some(name) = value_string(&entry, "name") {
-                by_name.entry(normalize_name(&name)).or_insert(entry);
+        // Match the CLI's `registry:<key>` id first. Falling back to a display
+        // name match can pick another product or another install scope when
+        // two entries share a name.
+        let mut by_key: HashMap<String, usize> = HashMap::new();
+        let mut by_name: HashMap<String, usize> = HashMap::new();
+        for (index, entry) in registry.iter().enumerate() {
+            if let Some(key) =
+                value_string(entry, "key").and_then(|value| registry_key_from_pspath(&value))
+            {
+                by_key.entry(key).or_insert(index);
+            }
+            if let Some(name) = value_string(entry, "name") {
+                by_name.entry(normalize_name(&name)).or_insert(index);
             }
         }
 
@@ -813,7 +877,11 @@ pub async fn list_apps(cli: &CliPaths, force: bool) -> Result<Vec<UninstallApp>,
             let Some(name) = value_string(&item, "name") else {
                 continue;
             };
-            let registry_item = by_name.get(&normalize_name(&name));
+            let id = value_string(&item, "id").unwrap_or_default();
+            let registry_item = registry_id_key(&id)
+                .and_then(|key| by_key.get(&key).copied())
+                .or_else(|| by_name.get(&normalize_name(&name)).copied())
+                .and_then(|index| registry.get(index));
             let publisher = value_string(&item, "publisher").map(|publisher| {
                 if publisher.to_uppercase().starts_with("CN=") {
                     "Microsoft Store".to_string()
@@ -828,7 +896,6 @@ pub async fn list_apps(cli: &CliPaths, force: bool) -> Result<Vec<UninstallApp>,
                 .and_then(|entry| value_string(entry, "icon"))
                 .or_else(|| registry_item.and_then(|entry| value_string(entry, "location")))
                 .or_else(|| value_string(&item, "path"));
-            let id = value_string(&item, "id").unwrap_or_default();
             let source = value_string(&item, "source").unwrap_or_default();
             let unsupported_reason =
                 if uninstall_string.is_some() || package_full_name(&id).is_some() {
@@ -1150,17 +1217,40 @@ pub async fn uninstall_app(cli: &CliPaths, app: &UninstallApp) -> RunResult {
         if is_packaged_app(&app.source, &app.id) {
             return RunResult::error("该 MSIX/Appx 应用缺少包标识，请在 Windows 设置中卸载");
         }
-        let Some(command) = app.uninstall_string.as_deref() else {
+        let Some(command) = app
+            .uninstall_string
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+        else {
             return RunResult::error("没有找到该软件的卸载程序");
         };
-        match Command::new("cmd.exe")
-            .args(["/d", "/s", "/c", command])
-            .stdin(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                drop(child);
-                RunResult::ok()
+        // cmd.exe does not understand the `\"` escaping that std/tokio apply
+        // to a normal argument. Pass the command verbatim, wrapped in one extra
+        // pair of quotes so `/s` strips only the outer pair and a quoted
+        // executable path such as "C:\Program Files\App\un.exe" survives.
+        let raw = format!("\"{command}\"");
+        let mut process = Command::new("cmd.exe");
+        process
+            .args(["/d", "/s", "/c"])
+            .raw_arg(raw)
+            .stdin(Stdio::null());
+        match process.spawn() {
+            Ok(mut child) => {
+                // Catch a command that fails immediately (bad path, broken
+                // quoting) instead of reporting every successful spawn as a
+                // completed uninstall. Interactive uninstallers keep running.
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                match child.try_wait() {
+                    Ok(Some(status)) if !status.success() => RunResult::error(format!(
+                        "卸载程序未能启动（退出码 {}）",
+                        status
+                            .code()
+                            .map(|code| code.to_string())
+                            .unwrap_or_else(|| "未知".to_string())
+                    )),
+                    _ => RunResult::ok(),
+                }
             }
             Err(error) => RunResult::error(error.to_string()),
         }
@@ -1291,14 +1381,15 @@ pub async fn list_updates() -> UpdatesPayload {
 
     #[cfg(target_os = "macos")]
     {
-        if run_program("brew", &["--version"], 10_000).await.is_err() {
+        let brew = brew_command();
+        if run_program(&brew, &["--version"], 10_000).await.is_err() {
             return UpdatesPayload {
                 items: Vec::new(),
                 tool: "missing".into(),
                 error: Some("未检测到 Homebrew".into()),
             };
         }
-        let output = match run_program("brew", &["outdated", "--json=v2"], 90_000).await {
+        let output = match run_program(&brew, &["outdated", "--json=v2"], 90_000).await {
             Ok(output) => output,
             Err(error) => {
                 return UpdatesPayload {
@@ -1391,7 +1482,7 @@ fn spawn_upgrade(item: &UpdateItem) -> std::io::Result<Child> {
 
     #[cfg(target_os = "macos")]
     {
-        let mut command = Command::new("brew");
+        let mut command = Command::new(brew_command());
         command
             .args(["upgrade", &item.id])
             .env("HOMEBREW_NO_AUTO_UPDATE", "1")
@@ -1749,7 +1840,9 @@ pub async fn list_startups() -> Vec<Value> {
                 output
                     .lines()
                     .skip(1)
-                    .filter_map(|line| line.split_whitespace().next())
+                    // Columns are PID, exit status, label. Labels never contain
+                    // spaces, so the last field is the service name.
+                    .filter_map(|line| line.split_whitespace().last())
                     .map(ToOwned::to_owned)
                     .collect::<HashSet<_>>()
             })
@@ -2251,7 +2344,7 @@ ConvertTo-Json -InputObject @($out) -Compress"#,
             .ok()
             .and_then(|cache| cache.get(&key).cloned())
             .flatten();
-        result.insert(item.name, icon);
+        result.insert(item.pid.to_string(), icon);
     }
     result
 }
@@ -2711,8 +2804,20 @@ where
     let mut out_lines = BufReader::new(stdout).lines();
     let mut err_lines = BufReader::new(stderr).lines();
     #[cfg(windows)]
-    let mut stdin = child.stdin.take();
-    let mut answered_sfc = false;
+    {
+        // optimize.ps1 asks an administrator about the System File Checker
+        // through Read-Host. With piped stdio the prompt never reaches stdout
+        // (it only appears on an interactive console), so waiting for the text
+        // deadlocks until the task timeout. stdin is accepted before the prompt
+        // is shown, so queue the answer now. Read-Host consumes it when it gets
+        // there; a non-admin run never reads stdin and ignores the extra line.
+        use tokio::io::AsyncWriteExt;
+        if let Some(mut stdin) = child.stdin.take() {
+            let answer: &[u8] = if run_sfc { b"y\r\n" } else { b"n\r\n" };
+            let _ = stdin.write_all(answer).await;
+            let _ = stdin.flush().await;
+        }
+    }
     let mut out_done = false;
     let mut err_done = false;
     let mut tail = Vec::new();
@@ -2740,16 +2845,6 @@ where
                         if !clean.is_empty() {
                             crate::task::push_tail(&mut tail, &clean);
                             on_output(OutputEvent { stream: "out", line: clean.clone() });
-                        }
-                        #[cfg(windows)]
-                        if !answered_sfc && (clean.contains("System File Checker") || clean.contains("SFC")) {
-                            answered_sfc = true;
-                            if let Some(stdin) = stdin.as_mut() {
-                                use tokio::io::AsyncWriteExt;
-                                let answer: &[u8] = if run_sfc { b"y\r\n" } else { b"n\r\n" };
-                                let _ = stdin.write_all(answer).await;
-                                let _ = stdin.flush().await;
-                            }
                         }
                     }
                     Ok(None) => out_done = true,
@@ -3018,6 +3113,43 @@ pub async fn is_admin() -> bool {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_object_that_contains_a_single_array() {
+        let text = r#"{"scan_status":"ok","path":"C:\\","entries":[{"path":"C:\\x","size":1}],"total_size":1}"#;
+        let parsed = json_value_from_text(text).expect("parse");
+        assert!(parsed.is_object());
+        assert_eq!(parsed["entries"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn parses_array_when_only_an_array_is_printed() {
+        let parsed = json_value_from_text(r#"[{"name":"App"}]"#).expect("parse");
+        assert!(parsed.is_array());
+    }
+
+    #[test]
+    fn parses_json_after_a_log_line() {
+        let parsed =
+            json_value_from_text("warning: cache stale\n{\"entries\":[1,2]}").expect("parse");
+        assert_eq!(parsed["entries"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn matches_registry_ids_to_pspath_keys() {
+        assert_eq!(
+            registry_id_key(r"registry:HKEY_LOCAL_MACHINE\SOFTWARE\Example").as_deref(),
+            Some(r"hkey_local_machine\software\example")
+        );
+        assert_eq!(
+            registry_key_from_pspath(
+                r"Microsoft.PowerShell.Core\Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Example"
+            )
+            .as_deref(),
+            Some(r"hkey_local_machine\software\example")
+        );
+        assert!(registry_id_key("package:App_1.0_x64__abc").is_none());
+    }
 
     fn fake_cli(name: &str, body: &str) -> (PathBuf, CliPaths) {
         let stamp = std::time::SystemTime::now()

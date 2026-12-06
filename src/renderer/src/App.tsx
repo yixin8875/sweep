@@ -169,7 +169,8 @@ export default function App(): JSX.Element {
       {updateInfo ? (
         <UpdateDialog
           info={updateInfo}
-          onClose={() => {
+          onClose={() => setUpdateInfo(null)}
+          onSkip={() => {
             localStorage.setItem(UPDATE_DISMISSED_KEY, updateInfo.version)
             setUpdateInfo(null)
           }}

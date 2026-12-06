@@ -42,11 +42,19 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
   const [lines, setLines] = useState<string[]>([])
   const [result, setResult] = useState<TaskResult | null>(null)
   const runId = useRef(-1)
+  // While a new start-preview call is in flight its run id is still unknown,
+  // so events for the previous run must be ignored instead of dropped by the
+  // generic id check below.
+  const ignoredRunId = useRef(-1)
   const started = useRef(false)
   const logRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     return window.sweep.clean.onPreview((next) => {
+      if (next.runId === ignoredRunId.current) return
+      // The backend can emit the first preview before startPreview resolves.
+      // Adopt that id so early progress is not lost.
+      if (runId.current === -1) runId.current = next.runId
       if (next.runId !== runId.current) return
       setPreview(next)
       if (next.done) setScanning(false)
@@ -69,12 +77,15 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
   }, [lines])
 
   const scan = useCallback(async () => {
+    ignoredRunId.current = runId.current
     runId.current = -1
     setPreview(null)
     setShowResult(false)
     setScanning(true)
     try {
-      runId.current = await window.sweep.clean.startPreview()
+      const id = await window.sweep.clean.startPreview()
+      // Keep an id adopted from an early event.
+      if (runId.current === -1) runId.current = id
     } catch {
       runId.current = -1
       setScanning(false)
@@ -90,7 +101,12 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
   }, [active, scan])
 
   const stopScan = async (): Promise<void> => {
-    await window.sweep.clean.cancelPreview()
+    try {
+      await window.sweep.clean.cancelPreview()
+    } catch (error) {
+      toast(String(error) || '无法停止扫描')
+      return
+    }
     setScanning(false)
     toast('已停止扫描')
   }
@@ -117,21 +133,45 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
   }
 
   const stopClean = async (): Promise<void> => {
-    await window.sweep.clean.cancel()
+    try {
+      await window.sweep.clean.cancel()
+    } catch (error) {
+      toast(String(error) || '无法停止清理')
+      return
+    }
     toast('已请求停止清理')
   }
 
   const total = preview?.totalBytes ?? 0
   const sections = preview?.sections ?? []
-  const ready = !scanning && !cleaning && preview != null && total > 0
+  const ready =
+    !scanning && !cleaning && preview != null && total > 0 && !preview.error
 
   return (
     <div className="stage">
       <Planet name="earth" size={316} />
-      <h1 className="stage-title">{total > 0 ? `共 ${formatBytes(total)}` : scanning ? '正在扫描' : '开始扫描'}</h1>
+      <h1 className="stage-title">
+        {preview?.error
+          ? '扫描未完成'
+          : total > 0
+            ? `共 ${formatBytes(total)}`
+            : scanning
+              ? '正在扫描'
+              : preview
+                ? '没有可清理项目'
+                : '开始扫描'}
+      </h1>
       <div className="stage-sub">
         {scanning ? (
           <span>正在扫描可清理项目，dry-run 不会删除任何文件</span>
+        ) : preview?.error ? (
+          <>
+            <span>{preview.error}</span>
+            <span className="dot">·</span>
+            <button className="linkbtn" onClick={() => void scan()} disabled={cleaning}>
+              重新扫描
+            </button>
+          </>
         ) : preview ? (
           <>
             <span>可清理 {formatBytes(total)}</span>
@@ -165,9 +205,13 @@ export function CleanScreen({ active }: CleanScreenProps): JSX.Element {
             停止扫描
           </button>
         </div>
-      ) : (
+      ) : preview && total > 0 && !preview.error ? (
         <button className="stage-btn" onClick={() => setShowResult(true)} disabled={!ready}>
           查看结果
+        </button>
+      ) : (
+        <button className="stage-btn" onClick={() => void scan()}>
+          开始扫描
         </button>
       )}
 

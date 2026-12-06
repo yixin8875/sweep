@@ -40,12 +40,12 @@ export function TrayPanel(): JSX.Element {
     const acquire = (): void => {
       if (acquired) return
       acquired = true
-      void window.sweep.status.start()
+      void window.sweep.status.start().catch(() => undefined)
     }
     const release = (): void => {
       if (!acquired) return
       acquired = false
-      void window.sweep.status.stop()
+      void window.sweep.status.stop().catch(() => undefined)
     }
     acquire()
     void window.sweep.tray.stats().then(setStats).catch(() => undefined)
@@ -126,14 +126,20 @@ export function TrayPanel(): JSX.Element {
     percent >= 70 ? '高负载' : percent >= 35 ? '中等' : '低负载'
 
   const toggleKeepAwake = async (): Promise<void> => {
-    const next = await window.sweep.tray.setKeepAwake(!keepAwake)
-    setKeepAwake(next)
+    try {
+      setKeepAwake(await window.sweep.tray.setKeepAwake(!keepAwake))
+    } catch {
+      // Keep the previous state; the tray window has no toast host.
+    }
   }
 
   return (
     <div className="tray-shell">
       <div className="tray-panel">
-        <div className="tray-health" onClick={() => void window.sweep.tray.openMain()}>
+        <div
+          className="tray-health"
+          onClick={() => void window.sweep.tray.openMain().catch(() => undefined)}
+        >
           <img className="tray-sun" src="planets/sun.webp" alt="" draggable={false} />
           <div style={{ minWidth: 0 }}>
             <div className="tray-score">
@@ -316,13 +322,19 @@ export function TrayPanel(): JSX.Element {
             </svg>
             常亮
           </button>
-          <button className="tray-action" onClick={() => void window.sweep.tray.openClean()}>
+          <button
+            className="tray-action"
+            onClick={() => void window.sweep.tray.openClean().catch(() => undefined)}
+          >
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
               <path d="M2.5 12.5h11M4 12.5V7.2l4-3.2 4 3.2v5.3M6.4 12.5V9.4h3.2v3.1" />
             </svg>
             打开清理
           </button>
-          <button className="tray-action" onClick={() => void window.sweep.tray.startCleanScreen()}>
+          <button
+            className="tray-action"
+            onClick={() => void window.sweep.tray.startCleanScreen().catch(() => undefined)}
+          >
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
               <path d="M3 3l10 10M6.4 2.2l7.4 7.4-2.1 2.1L4.3 4.3z" />
             </svg>

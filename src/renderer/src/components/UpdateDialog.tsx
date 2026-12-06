@@ -6,9 +6,11 @@ import { Modal } from './Modal'
 interface UpdateDialogProps {
   info: UpdateInfo
   onClose: () => void
+  /** Persistently ignore this exact version; plain close is only "later". */
+  onSkip: () => void
 }
 
-export function UpdateDialog({ info, onClose }: UpdateDialogProps): JSX.Element {
+export function UpdateDialog({ info, onClose, onSkip }: UpdateDialogProps): JSX.Element {
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<UpdateProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -49,7 +51,12 @@ export function UpdateDialog({ info, onClose }: UpdateDialogProps): JSX.Element 
       }}
       footer={
         <>
-          <span className="sheet-note">安装会关闭 Sweep，完成后自动重新打开。</span>
+          <span className="sheet-note">
+            安装会关闭 Sweep，完成后自动重新打开。
+            <button className="linkbtn update-skip" disabled={busy} onClick={onSkip}>
+              跳过此版本
+            </button>
+          </span>
           <div className="sheet-actions">
             <button className="btn-quiet" disabled={busy} onClick={onClose}>
               稍后

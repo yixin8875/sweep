@@ -28,6 +28,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const [icons, setIcons] = useState<Record<string, string | null>>({})
   const [loading, setLoading] = useState(false)
   const [loaded, setLoaded] = useState(false)
+  const [appsError, setAppsError] = useState(false)
   const [sort, setSort] = useState<SortKey>('size')
   const [query, setQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -39,6 +40,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const [startups, setStartups] = useState<StartupItem[] | null>(null)
   const [updatesLoading, setUpdatesLoading] = useState(false)
   const [startupsLoading, setStartupsLoading] = useState(false)
+  const [startupBusy, setStartupBusy] = useState<Set<string>>(() => new Set())
   const [updatesError, setUpdatesError] = useState<string | null>(null)
   const [startupsError, setStartupsError] = useState(false)
   const [upgradeTargets, setUpgradeTargets] = useState<UpdateItem[] | null>(null)
@@ -55,6 +57,11 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   const [isWindows, setIsWindows] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const upgradeLogRef = useRef<HTMLDivElement>(null)
+  // Every leftover-panel operation takes a token. Responses from an older
+  // request must never replace data for the app currently shown.
+  const leftoverRequestRef = useRef(0)
+  // Guards rapid double-clicks before the busy state has re-rendered.
+  const startupBusyRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     return window.sweep.software.onIcon((id, icon) => {
@@ -108,12 +115,25 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
 
   const loadApps = useCallback(async (force = false): Promise<void> => {
     setLoading(true)
+    setAppsError(false)
     try {
       const list = await window.sweep.software.list(force)
       setApps(list)
       setLoaded(true)
-    } catch {
-      toast('无法读取已安装软件列表，请检查 Mole CLI')
+      // A forced refresh can drop apps that were uninstalled elsewhere; never
+      // keep selection ids that no longer exist.
+      setSelected((current) => {
+        if (current.size === 0) return current
+        const ids = new Set(list.map((app) => app.id))
+        const next = new Set<string>()
+        current.forEach((id) => {
+          if (ids.has(id)) next.add(id)
+        })
+        return next.size === current.size ? current : next
+      })
+    } catch (error) {
+      setAppsError(true)
+      toast(String(error) || '无法读取已安装软件列表，请检查 Mole CLI')
     } finally {
       setLoading(false)
     }
@@ -269,23 +289,26 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   }
 
   const cancelUpgrade = async (): Promise<void> => {
-    await window.sweep.software.cancelUpgrade()
+    try {
+      await window.sweep.software.cancelUpgrade()
+    } catch (error) {
+      toast(String(error) || '无法停止升级')
+      return
+    }
     toast('已请求停止升级')
   }
 
-  const selectDefaultLeftovers = (payload: LeftoverPayload): void => {
-    setLeftoverSelected(
-      new Set(
-        payload.items
-          .filter(
-            (item) => item.source === 'file' && item.trashable && item.confidence === 'high'
-          )
-          .map((item) => item.path)
-      )
-    )
+  const closeLeftovers = (): void => {
+    if (leftoverBusy) return
+    leftoverRequestRef.current += 1
+    setLeftoverApp(null)
+    setLeftovers(null)
+    setLeftoverSelected(new Set())
   }
 
   const openLeftovers = async (app: UninstallApp): Promise<void> => {
+    const request = leftoverRequestRef.current + 1
+    leftoverRequestRef.current = request
     setLeftoverApp(app)
     setLeftovers(null)
     setLeftoverSelected(new Set())
@@ -294,13 +317,14 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
         window.sweep.software.leftovers(app.id),
         window.sweep.settings.get().catch(() => null)
       ])
+      if (leftoverRequestRef.current !== request) return
       setLeftovers(payload)
       setRegistryEnabled(
         settings?.registryLeftovers ??
           payload.items.some((item) => item.source === 'registry')
       )
-      selectDefaultLeftovers(payload)
     } catch (error) {
+      if (leftoverRequestRef.current !== request) return
       toast(String(error))
       setLeftoverApp(null)
     }
@@ -308,16 +332,27 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
 
   const toggleRegistryScan = async (next: boolean): Promise<void> => {
     if (!leftoverApp || registryBusy) return
+    const appId = leftoverApp.id
+    const request = leftoverRequestRef.current + 1
+    leftoverRequestRef.current = request
     setRegistryBusy(true)
     setRegistryEnabled(next)
+    // Saving the preference and re-scanning are two separate steps: a failed
+    // scan must not pretend the saved preference was reverted.
+    let saved = false
     try {
       const settings = await window.sweep.settings.get()
       await window.sweep.settings.save({ ...settings, registryLeftovers: next })
-      const payload = await window.sweep.software.leftovers(leftoverApp.id)
+      saved = true
+      const payload = await window.sweep.software.leftovers(appId)
+      if (leftoverRequestRef.current !== request) return
       setLeftovers(payload)
-      selectDefaultLeftovers(payload)
+      // Residue paths point into live profile data (AppData, ~/Library), so
+      // never preselect them. The user must opt in to every item.
+      setLeftoverSelected(new Set())
     } catch (error) {
-      setRegistryEnabled(!next)
+      if (leftoverRequestRef.current !== request) return
+      if (!saved) setRegistryEnabled(!next)
       toast(String(error) || '无法更新注册表扫描设置')
     } finally {
       setRegistryBusy(false)
@@ -334,7 +369,10 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   }
 
   const trashLeftovers = async (): Promise<void> => {
-    if (!leftoverApp) return
+    if (!leftoverApp || leftoverBusy || registryBusy) return
+    const appId = leftoverApp.id
+    const request = leftoverRequestRef.current + 1
+    leftoverRequestRef.current = request
     const selectedItems = (leftovers?.items ?? []).filter((item) =>
       leftoverSelected.has(item.path)
     )
@@ -364,10 +402,12 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
           ? summary
           : `${summary}，${failed.length} 项失败：${failed[0]?.error ?? '未知原因'}`
       )
-      const payload = await window.sweep.software.leftovers(leftoverApp.id).catch(() => null)
-      if (payload) {
+      const payload = await window.sweep.software.leftovers(appId).catch(() => null)
+      if (payload && leftoverRequestRef.current === request) {
         setLeftovers(payload)
-        selectDefaultLeftovers(payload)
+        // Residue paths point into live profile data (AppData, ~/Library), so
+        // never preselect them. The user must opt in to every item.
+        setLeftoverSelected(new Set())
         if (payload.items.length === 0) setLeftoverApp(null)
       }
     } catch (error) {
@@ -378,6 +418,9 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
   }
 
   const toggleStartup = async (item: StartupItem): Promise<void> => {
+    if (startupBusyRef.current.has(item.id)) return
+    startupBusyRef.current.add(item.id)
+    setStartupBusy((current) => new Set(current).add(item.id))
     const next = !item.enabled
     const patch = (enabledValue: boolean): void => {
       setStartups((current) =>
@@ -403,6 +446,13 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
     } catch {
       patch(item.enabled)
       toast('无法修改启动项')
+    } finally {
+      startupBusyRef.current.delete(item.id)
+      setStartupBusy((current) => {
+        const copy = new Set(current)
+        copy.delete(item.id)
+        return copy
+      })
     }
   }
 
@@ -519,14 +569,28 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
       {section === 'uninstall' ? (
         <>
           <div className="list-meta">
-            已安装 App {apps.length} 个 · {formatBytes(installedBytes)}
-            {selected.size > 0 ? ` · 已选择 ${selected.size} 个` : ''}
+            {appsError && apps.length === 0
+              ? '无法读取已安装软件列表'
+              : `已安装 App ${apps.length} 个 · ${formatBytes(installedBytes)}${
+                  selected.size > 0 ? ` · 已选择 ${selected.size} 个` : ''
+                }`}
           </div>
           <div className="sw-list">
             {loading && apps.length === 0 ? (
               <div className="empty-state">
                 <span className="spinner" />
                 正在读取已安装软件…
+              </div>
+            ) : appsError && apps.length === 0 ? (
+              <div className="empty-state">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2">
+                  <rect x="3" y="5" width="18" height="14" rx="2.5" />
+                  <path d="M3 9h18M8 13h3" />
+                </svg>
+                无法读取已安装软件列表
+                <button className="linkbtn" onClick={() => void loadApps(true)}>
+                  重试
+                </button>
               </div>
             ) : visible.length === 0 ? (
               <div className="empty-state">
@@ -703,6 +767,7 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                   <button
                     className={`switch ${item.enabled ? 'on' : ''}`}
                     onClick={() => void toggleStartup(item)}
+                    disabled={startupBusy.has(item.id)}
                     aria-pressed={item.enabled}
                     aria-label={`${item.name} 开机启动`}
                     title={
@@ -842,12 +907,10 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
           title={`${leftoverApp.name} · 卸载残留`}
           desc={
             registryEnabled
-              ? '只列出与软件名完全匹配的缓存目录和注册表键；注册表项默认不勾选，删除前会自动导出备份。'
-              : '只列出与软件名或 Bundle ID 完全匹配的缓存目录；默认勾选高置信度项目。'
+              ? '只列出与软件名完全匹配的缓存目录和注册表键；默认都不勾选，删除注册表项前会自动导出备份。'
+              : '只列出与软件名或 Bundle ID 完全匹配的缓存目录；默认不勾选，请逐项确认。应用仍在运行时，这些目录可能包含正在使用的数据。'
           }
-          onClose={() => {
-            if (!leftoverBusy) setLeftoverApp(null)
-          }}
+          onClose={closeLeftovers}
           footer={
             <>
               <span className="sheet-note">
@@ -860,16 +923,12 @@ export function SoftwareScreen({ active }: SoftwareScreenProps): JSX.Element {
                     )}`}
               </span>
               <div className="sheet-actions">
-                <button
-                  className="btn-quiet"
-                  disabled={leftoverBusy}
-                  onClick={() => setLeftoverApp(null)}
-                >
+                <button className="btn-quiet" disabled={leftoverBusy} onClick={closeLeftovers}>
                   关闭
                 </button>
                 <button
                   className="btn-primary"
-                  disabled={leftoverBusy || leftoverSelected.size === 0}
+                  disabled={leftoverBusy || registryBusy || leftoverSelected.size === 0}
                   onClick={() => void trashLeftovers()}
                 >
                   {leftoverBusy ? '正在清理…' : leftoverActionLabel}

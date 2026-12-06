@@ -56,6 +56,7 @@ pub fn find_leftovers(app: &UninstallApp) -> Vec<LeftoverItem> {
 fn push_candidate(
     output: &mut Vec<LeftoverItem>,
     path: PathBuf,
+    root: &Path,
     kind: &str,
     confidence: &str,
     needs_admin: bool,
@@ -68,6 +69,21 @@ fn push_candidate(
         return;
     }
     if !(metadata.is_dir() || metadata.is_file()) {
+        return;
+    }
+    // App metadata comes from uninstall entries and Info.plist files. A value
+    // such as `..` or an absolute bundle id would otherwise escape the
+    // directory the candidate is supposed to live in, so require the resolved
+    // candidate to be a direct child of the resolved root.
+    let Ok(canonical) = std::fs::canonicalize(&path) else {
+        return;
+    };
+    let canonical = paths::strip_verbatim(canonical);
+    let Ok(root_canonical) = std::fs::canonicalize(root) else {
+        return;
+    };
+    let root_canonical = paths::strip_verbatim(root_canonical);
+    if canonical.parent() != Some(root_canonical.as_path()) {
         return;
     }
     let text = path.to_string_lossy().into_owned();
@@ -119,6 +135,50 @@ fn path_size(path: &Path) -> u64 {
     total
 }
 
+/// A single file-name segment derived from app metadata. Rejects separators,
+/// relative jumps, reserved device names, and names Windows cannot store.
+fn safe_segment(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.len() < 2 {
+        return None;
+    }
+    if value.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\0']) {
+        return None;
+    }
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    if value.ends_with('.') || value.ends_with(' ') {
+        return None;
+    }
+    const RESERVED: &[&str] = &[
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let stem = value.split('.').next().unwrap_or(value);
+    if RESERVED
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+    {
+        return None;
+    }
+    Some(value)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn valid_bundle_id(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value.len() <= 255
+        && value.contains('.')
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && !value.split('.').any(str::is_empty)
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
+        })
+}
+
 #[cfg(windows)]
 fn windows_candidates(app: &UninstallApp, output: &mut Vec<LeftoverItem>) {
     let names = candidate_names(app);
@@ -135,7 +195,14 @@ fn windows_candidates(app: &UninstallApp, output: &mut Vec<LeftoverItem>) {
         }
         let root = PathBuf::from(root);
         for (name, confidence) in &names {
-            push_candidate(output, root.join(name), kind, confidence, needs_admin);
+            push_candidate(
+                output,
+                root.join(name),
+                &root,
+                kind,
+                confidence,
+                needs_admin,
+            );
         }
     }
 }
@@ -144,10 +211,9 @@ fn windows_candidates(app: &UninstallApp, output: &mut Vec<LeftoverItem>) {
 fn candidate_names(app: &UninstallApp) -> Vec<(String, &'static str)> {
     let mut names: Vec<(String, &'static str)> = Vec::new();
     let mut push = |value: &str, confidence: &'static str| {
-        let value = value.trim();
-        if value.len() < 2 || value.contains(['\\', '/']) {
+        let Some(value) = safe_segment(value) else {
             return;
-        }
+        };
         if names
             .iter()
             .any(|(existing, _)| existing.eq_ignore_ascii_case(value))
@@ -462,66 +528,58 @@ fn macos_candidates(app: &UninstallApp, output: &mut Vec<LeftoverItem>) {
         return;
     };
     let library = home.join("Library");
-    let name = app.name.trim();
-    let bundle_id = bundle_id(app).filter(|value| value.contains('.'));
+    let bundle_id = bundle_id(app).filter(|value| valid_bundle_id(value));
 
-    if !name.is_empty() {
+    if let Some(name) = safe_segment(&app.name) {
+        let support = library.join("Application Support");
         push_candidate(
             output,
-            library.join("Application Support").join(name),
+            support.join(name),
+            &support,
             "support",
             "medium",
             false,
         );
-        push_candidate(
-            output,
-            library.join("Logs").join(name),
-            "logs",
-            "medium",
-            false,
-        );
+        let logs = library.join("Logs");
+        push_candidate(output, logs.join(name), &logs, "logs", "medium", false);
     }
     if let Some(id) = bundle_id {
+        let caches = library.join("Caches");
+        push_candidate(output, caches.join(&id), &caches, "cache", "high", false);
+        let support = library.join("Application Support");
         push_candidate(
             output,
-            library.join("Caches").join(&id),
-            "cache",
-            "high",
-            false,
-        );
-        push_candidate(
-            output,
-            library.join("Application Support").join(&id),
+            support.join(&id),
+            &support,
             "support",
             "high",
             false,
         );
+        let preferences = library.join("Preferences");
         push_candidate(
             output,
-            library.join("Preferences").join(format!("{id}.plist")),
+            preferences.join(format!("{id}.plist")),
+            &preferences,
             "preferences",
             "high",
             false,
         );
+        let state = library.join("Saved Application State");
         push_candidate(
             output,
-            library
-                .join("Saved Application State")
-                .join(format!("{id}.savedState")),
+            state.join(format!("{id}.savedState")),
+            &state,
             "state",
             "high",
             false,
         );
+        let webkit = library.join("WebKit");
+        push_candidate(output, webkit.join(&id), &webkit, "cache", "high", false);
+        let storages = library.join("HTTPStorages");
         push_candidate(
             output,
-            library.join("WebKit").join(&id),
-            "cache",
-            "high",
-            false,
-        );
-        push_candidate(
-            output,
-            library.join("HTTPStorages").join(&id),
+            storages.join(&id),
+            &storages,
             "cache",
             "high",
             false,
@@ -641,6 +699,65 @@ mod tests {
             .find(|(key, _, _)| key == r"HKCU\Software\Example")
             .expect("user key");
         assert!(!user.2);
+    }
+
+    #[test]
+    fn rejects_unsafe_leftover_segments() {
+        for value in [
+            "", ".", "..", "...", "a/b", "a\\b", "C:name", "*.log", "CON", "LPT1", "name.", "a\tb",
+        ] {
+            assert!(
+                safe_segment(value).is_none(),
+                "{value:?} should be rejected"
+            );
+        }
+        for value in [
+            "Example App",
+            "示例应用",
+            "node.js",
+            "App-2",
+            "My App (x64)",
+        ] {
+            assert_eq!(
+                safe_segment(value),
+                Some(value),
+                "{value:?} should be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_bundle_ids() {
+        for value in [
+            "",
+            ".",
+            "..",
+            "com..example",
+            "/Users/me/Documents",
+            "../Library",
+            "com.example/app",
+            "com.example:1",
+            ".hidden",
+            "trailing.",
+        ] {
+            assert!(!valid_bundle_id(value), "{value:?} should be rejected");
+        }
+        for value in [
+            "com.example.app",
+            "org.mozilla.firefox",
+            "com.example-app_2",
+        ] {
+            assert!(valid_bundle_id(value), "{value:?} should be accepted");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn candidate_names_reject_parent_segments() {
+        assert!(candidate_names(&app("..", Some(".."))).is_empty());
+        assert!(candidate_names(&app("Example App", Some("..")))
+            .iter()
+            .any(|(name, confidence)| name == "Example App" && *confidence == "high"));
     }
 }
 

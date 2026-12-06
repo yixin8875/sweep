@@ -127,7 +127,7 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
   const [killing, setKilling] = useState(false)
   const hardwareLoaded = useRef(false)
   const iconsRef = useRef<Record<string, string | null>>({})
-  const requested = useRef<Set<number>>(new Set())
+  const requested = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     const offSnapshot = window.sweep.status.onSnapshot((next) => {
@@ -159,9 +159,9 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
 
   useEffect(() => {
     if (!active) return
-    void window.sweep.status.start()
+    void window.sweep.status.start().catch((reason) => setError(String(reason)))
     return () => {
-      void window.sweep.status.stop()
+      void window.sweep.status.stop().catch(() => undefined)
     }
   }, [active])
 
@@ -173,21 +173,24 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
 
   useEffect(() => {
     const procs = snapshot?.top_processes?.slice(0, 8) ?? []
-    const missing = procs.filter((proc) => !requested.current.has(proc.pid))
+    // Include the name so a reused pid is fetched again with its new icon.
+    const keyOf = (proc: { pid: number; name: string }): string =>
+      `${proc.pid}:${proc.name.toLowerCase()}`
+    const missing = procs.filter((proc) => !requested.current.has(keyOf(proc)))
     if (missing.length === 0) return
-    missing.forEach((proc) => requested.current.add(proc.pid))
-    let cancelled = false
+    const keys = missing.map(keyOf)
+    keys.forEach((key) => requested.current.add(key))
+    // Snapshot updates every second; they must not cancel an icon request.
+    // A failed request releases its keys so a later snapshot retries them.
     void window.sweep.status
       .processIcons(missing.map((proc) => ({ pid: proc.pid, name: proc.name })))
       .then((result) => {
-        if (cancelled) return
         iconsRef.current = { ...iconsRef.current, ...result }
         setIcons(iconsRef.current)
       })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
+      .catch(() => {
+        keys.forEach((key) => requested.current.delete(key))
+      })
   }, [snapshot])
 
   const primaryDisk = useMemo(() => {
@@ -286,6 +289,7 @@ export function StatusScreen({ active }: StatusScreenProps): JSX.Element {
 
   return (
     <div className="status-screen">
+      {error ? <div className="status-warning">状态采样中断：{error}</div> : null}
       <div className="status-grid">
         <div className="card health-card">
           <div className="card-head">

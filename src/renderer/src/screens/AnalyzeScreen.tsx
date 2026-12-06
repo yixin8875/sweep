@@ -50,6 +50,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
   const [diskInfo, setDiskInfo] = useState<{ total: number; free: number; used: number } | null>(
     null
   )
+  const [scanError, setScanError] = useState<string | null>(null)
   const scanSeq = useRef(0)
   const started = useRef(false)
 
@@ -78,6 +79,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
     setSelected(new Set())
     setMenu(null)
     setResult(null)
+    setScanError(null)
     try {
       const next = await window.sweep.analyze.scan(path || undefined, id)
       if (scanSeq.current !== id) return
@@ -87,7 +89,10 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
       if (scanSeq.current !== id) return
       setResult(null)
       const message = String(error)
-      if (!message.includes('已取消')) toast('分析失败，请检查 Mole CLI 与目录权限')
+      if (!message.includes('已取消')) {
+        setScanError(message)
+        toast(`分析失败：${message}`)
+      }
     } finally {
       if (scanSeq.current === id) setLoading(false)
     }
@@ -151,7 +156,11 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
 
   const cancelScan = async (): Promise<void> => {
     scanSeq.current += 1
-    await window.sweep.analyze.cancel()
+    try {
+      await window.sweep.analyze.cancel()
+    } catch (error) {
+      toast(String(error) || '无法停止扫描')
+    }
     setLoading(false)
     setResult(null)
     toast('已停止扫描')
@@ -242,7 +251,9 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
 
   const enter = (entry: AnalyzeEntry): void => {
     if (!entry.is_dir) {
-      void window.sweep.analyze.open(entry.path)
+      void window.sweep.analyze
+        .open(entry.path)
+        .catch((error) => toast(String(error) || '无法打开文件'))
       return
     }
     setStack((previous) => [...previous, entry.path])
@@ -334,7 +345,8 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
           ))}
           {visibleEntries.length === 0 && !loading ? (
             <div className="an-hint">
-              {query ? '没有匹配的项目。' : '这个目录是空的，或没有可读取的子项。'}
+              {scanError ??
+                (query ? '没有匹配的项目。' : '这个目录是空的，或没有可读取的子项。')}
             </div>
           ) : null}
         </div>
@@ -470,7 +482,7 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
                     正在扫描大文件…
                   </>
                 ) : (
-                  '没有发现可列出的大文件'
+                  scanError ?? '没有发现可列出的大文件'
                 )}
               </div>
             ) : (
@@ -543,7 +555,9 @@ export function AnalyzeScreen({ active }: AnalyzeScreenProps): JSX.Element {
           </button>
           <button
             onClick={() => {
-              void window.sweep.analyze.reveal(menu.entry.path)
+              void window.sweep.analyze
+                .reveal(menu.entry.path)
+                .catch((error) => toast(String(error) || '无法在文件管理器中显示'))
               setMenu(null)
             }}
           >
