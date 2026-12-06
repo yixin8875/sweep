@@ -65,8 +65,14 @@ export function SettingsModal({
     setTab(initialTab)
     void window.sweep.settings.get().then(setSettings).catch((error) => toast(String(error)))
     void window.sweep.whitelist.get().then(setWhitelist).catch((error) => toast(String(error)))
-    void window.sweep.app.permissions().then(setPermissions).catch(() => {})
-    void window.sweep.app.diagnostics().then(setDiagnostics).catch(() => {})
+    void window.sweep.app
+      .permissions()
+      .then(setPermissions)
+      .catch((error) => toast(String(error) || '无法读取权限信息'))
+    void window.sweep.app
+      .diagnostics()
+      .then(setDiagnostics)
+      .catch((error) => toast(String(error) || '无法读取诊断信息'))
   }, [open, initialTab])
 
   useEffect(() => {
@@ -101,6 +107,14 @@ export function SettingsModal({
       if (closeAfter) onClose()
     } catch (error) {
       toast(String(error) || '保存设置失败')
+      // The backend may have rejected the save after changing nothing (for
+      // example when the autostart helper fails). Show the persisted values so
+      // a failed save cannot leave an enabled checkbox that is not active.
+      try {
+        setSettings(await window.sweep.settings.get())
+      } catch {
+        // Keep the edited values; the toast explains the failure.
+      }
     } finally {
       setSaving(false)
     }
@@ -518,7 +532,7 @@ export function SettingsModal({
                     void window.sweep.app
                       .permissions()
                       .then(setPermissions)
-                      .catch(() => {})
+                      .catch((error) => toast(String(error) || '无法读取权限信息'))
                   }
                 >
                   重新检查

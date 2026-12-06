@@ -557,7 +557,9 @@ pub async fn analyze_scan(
     let target = target.as_deref().filter(|value| !value.trim().is_empty());
     let scan_id = scan_id.unwrap_or(0);
     let result = cli::analyze_disk(&cli, target, &mut cancel).await;
-    state::cancel_slot(&state.analyze_cancel);
+    // Do not clear the shared cancel slot here: a newer scan may already have
+    // installed its own sender, and cancelling it would kill the new scan
+    // whenever the older one finishes last. The next start_cancel replaces it.
     let mut value = result?;
     if let Value::Object(ref mut map) = value {
         map.insert("scanId".to_string(), json!(scan_id));

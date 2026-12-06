@@ -43,10 +43,18 @@ export function OptimizeScreen({ active }: OptimizeScreenProps): JSX.Element {
   activeRef.current = active
 
   useEffect(() => {
-    window.sweep.settings
-      .get()
-      .then((settings) => setSfcPolicy(settings.sfcPolicy))
-      .catch(() => {})
+    let cancelled = false
+    const apply = (settings: { sfcPolicy: string }): void => {
+      if (!cancelled) setSfcPolicy(settings.sfcPolicy)
+    }
+    void window.sweep.settings.get().then(apply).catch(() => {})
+    // Settings can change while this screen stays mounted (for example the
+    // Settings modal opened over it), so keep the policy in sync.
+    const off = window.sweep.settings.onUpdated(apply)
+    return () => {
+      cancelled = true
+      off()
+    }
   }, [])
 
   useEffect(() => {

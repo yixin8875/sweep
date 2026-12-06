@@ -4,7 +4,7 @@ export function CleanScreenOverlay(): JSX.Element {
   useEffect(() => {
     const shownAt = Date.now()
     const exit = (): void => {
-      void window.sweep.tray.closeCleanScreen()
+      void window.sweep.tray.closeCleanScreen().catch(() => undefined)
     }
     // Ignore the activation click WebView2 can deliver while the overlay is
     // being focused; only a deliberate click should dismiss it.

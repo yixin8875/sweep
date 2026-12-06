@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 
 interface ModalProps {
   title: string
@@ -9,14 +9,37 @@ interface ModalProps {
   wide?: boolean
 }
 
+interface ModalEntry {
+  id: symbol
+  close: () => void
+}
+
+// Modals can be stacked (Settings over a task dialog, update over Settings).
+// A single Escape must close only the topmost one, so each mounted modal
+// registers itself and the handler checks whether it owns the top entry.
+const modalStack: ModalEntry[] = []
+
 export function Modal({ title, desc, children, footer, onClose, wide }: ModalProps): JSX.Element {
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const idRef = useRef(Symbol('modal'))
+
   useEffect(() => {
+    const entry: ModalEntry = { id: idRef.current, close: () => closeRef.current() }
+    modalStack.push(entry)
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
+      if (event.key !== 'Escape') return
+      if (modalStack[modalStack.length - 1]?.id !== entry.id) return
+      event.preventDefault()
+      entry.close()
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      const index = modalStack.indexOf(entry)
+      if (index >= 0) modalStack.splice(index, 1)
+    }
+  }, [])
 
   return (
     <div

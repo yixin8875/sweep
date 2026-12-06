@@ -11,7 +11,7 @@ export function Titlebar({ onOpenSettings }: TitlebarProps): JSX.Element {
   const [maximized, setMaximized] = useState(false)
 
   useEffect(() => {
-    void window.sweep.window.isMaximized().then(setMaximized)
+    void window.sweep.window.isMaximized().then(setMaximized).catch(() => undefined)
     return window.sweep.window.onMaximized(setMaximized)
   }, [])
 

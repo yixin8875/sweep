@@ -645,6 +645,11 @@ input {
   color: var(--muted2);
 }
 
+.update-skip {
+  margin-left: 10px;
+  text-decoration: underline;
+}
+
 .sheet-actions {
   display: flex;
   align-items: center;
@@ -1761,6 +1766,17 @@ input {
 .proc-more:hover {
   color: #fff;
   background: rgba(255, 255, 255, 0.08);
+}
+
+.status-warning {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 120, 100, 0.25);
+  background: rgba(255, 90, 70, 0.08);
+  color: #ffd7d0;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .status-error {
