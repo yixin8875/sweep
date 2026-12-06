@@ -1,6 +1,6 @@
 {
   "name": "sweep-desktop",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Sweep — a desktop cleaner for Windows and macOS, powered by the open-source Mole CLI",
   "author": "local",
   "license": "MIT",
